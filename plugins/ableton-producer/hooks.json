@@ -1,0 +1,16 @@
+{
+  "ableton-destructive-guard": {
+    "PreToolUse": [
+      {
+        "matcher": ".*(ableton|delete_track|batch_arrange|mcp).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

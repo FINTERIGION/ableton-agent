@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="14" y="14" width="100" height="100" rx="22" fill="#12171E" stroke="#22D3EE" stroke-width="4"/>
+  <!-- Minimalist Ableton-inspired clip bars + acoustic waveform -->
+  <rect x="30" y="34" width="10" height="60" rx="3" fill="#34D399"/>
+  <rect x="46" y="44" width="10" height="50" rx="3" fill="#22D3EE"/>
+  <rect x="62" y="30" width="10" height="64" rx="3" fill="#F8FAFC"/>
+  <rect x="78" y="48" width="10" height="46" rx="3" fill="#22D3EE"/>
+  <rect x="92" y="38" width="6" height="56" rx="3" fill="#34D399" opacity="0.85"/>
+  <circle cx="95" cy="27" r="4" fill="#F59E0B"/>
+</svg>

@@ -1,0 +1,25 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local runtime data & audio captures
+*.db
+*.db-journal
+*.db-wal
+*.wav
+.captures/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

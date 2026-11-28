@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ableton-agent"
+version = "0.1.0"
+description = "Ableton Live 12.1+ AI music production MCP server, modular Remote Script, and Antigravity plugin suite."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [{ name = "Yuchao Feng" }]
+dependencies = [
+    "mcp>=1.6.0",
+    "pydantic>=2.7.0",
+    "numpy>=1.26.0",
+    "scipy>=1.13.0",
+    "pyloudnorm>=0.1.1",
+    "PyAudioWPatch>=0.2.12.6; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+ableton-agent = "ableton_agent.cli:main"
+ableton-agent-mcp = "ableton_agent.mcp_server.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ableton_agent"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"remote_script/AbletonAgent" = "ableton_agent/_bundled/remote_script/AbletonAgent"
+"plugins/ableton-producer" = "ableton_agent/_bundled/plugins/ableton-producer"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501", "UP031"]

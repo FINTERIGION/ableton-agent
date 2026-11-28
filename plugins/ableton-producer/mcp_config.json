@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "ableton-producer-daw": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--no-sync",
+        "--project",
+        "${PLUGIN_ROOT}/../..",
+        "ableton-agent-mcp"
+      ],
+      "env": {
+        "ABLETON_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

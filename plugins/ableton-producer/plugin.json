@@ -1,0 +1,13 @@
+{
+  "name": "ableton-producer",
+  "displayName": "Ableton Live 12 AI Producer",
+  "version": "0.1.0",
+  "description": "AI music production & arrangement partner for Ableton Live 12 Suite with MIDI humanization, dual-track semantic mixing chains, and Windows WASAPI self-listening.",
+  "author": "Yuchao Feng",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "帮我从零制作一首 82 BPM 的 Lo-fi Hip-Hop，先做核心 8 小节 Loop 给我听",
+    "分析我当前 Ableton 工程的结构和混音问题，并给出可执行的优化方案",
+    "把当前 Session 里的核心 Loop 编排成一首 2 分半钟带过渡的完整曲目"
+  ]
+}
