@@ -1,6 +1,6 @@
 """Song-level overview, global settings, locators, and transport playback handlers."""
 
-from .common import CommandError, resolve_track, track_kind_str
+from .common import CommandError, DeferredResponse, check_revision, resolve_track, track_kind_str
 
 
 def _beats_per_bar(live_song):
@@ -95,28 +95,49 @@ def handle_set_song_settings(ctx, params):
     live_song = ctx.get_song()
     updated = {}
 
+    # Validate all inputs before mutating any Live state
+    bpm = None
     if "bpm" in params and params["bpm"] is not None:
         bpm = float(params["bpm"])
         if bpm < 20.0 or bpm > 999.0:
             raise CommandError("ERR_INVALID_PARAM", "bpm must be between 20 and 999.")
+
+    sig_num = None
+    if "signature_numerator" in params and params["signature_numerator"] is not None:
+        sig_num = int(params["signature_numerator"])
+        if sig_num < 1 or sig_num > 99:
+            raise CommandError("ERR_INVALID_PARAM", "signature_numerator must be between 1 and 99.")
+
+    sig_den = None
+    if "signature_denominator" in params and params["signature_denominator"] is not None:
+        sig_den = int(params["signature_denominator"])
+        if sig_den not in (1, 2, 4, 8, 16):
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "signature_denominator must be one of 1, 2, 4, 8, 16; got %d." % sig_den,
+            )
+
+    rn = None
+    if "root_note" in params and params["root_note"] is not None:
+        rn = int(params["root_note"])
+        if rn < 0 or rn > 11:
+            raise CommandError("ERR_INVALID_PARAM", "root_note must be 0..11.")
+
+    if bpm is not None:
         live_song.tempo = bpm
         updated["bpm"] = round(float(live_song.tempo), 3)
 
-    if "signature_numerator" in params and params["signature_numerator"] is not None:
-        live_song.signature_numerator = int(params["signature_numerator"])
+    if sig_num is not None:
+        live_song.signature_numerator = sig_num
         updated["signature_numerator"] = int(live_song.signature_numerator)
 
-    if "signature_denominator" in params and params["signature_denominator"] is not None:
-        live_song.signature_denominator = int(params["signature_denominator"])
+    if sig_den is not None:
+        live_song.signature_denominator = sig_den
         updated["signature_denominator"] = int(live_song.signature_denominator)
 
-    if "root_note" in params and params["root_note"] is not None:
-        if hasattr(live_song, "root_note"):
-            rn = int(params["root_note"])
-            if rn < 0 or rn > 11:
-                raise CommandError("ERR_INVALID_PARAM", "root_note must be 0..11.")
-            live_song.root_note = rn
-            updated["root_note"] = int(live_song.root_note)
+    if rn is not None and hasattr(live_song, "root_note"):
+        live_song.root_note = rn
+        updated["root_note"] = int(live_song.root_note)
 
     if "scale_name" in params and params["scale_name"] is not None:
         if hasattr(live_song, "scale_name"):
@@ -144,104 +165,300 @@ def _find_cue_at(live_song, time_beats, tolerance=0.01):
     return None
 
 
+def _normalize_locators_input(raw_locators):
+    ordered = []
+    seen = {}
+    for item in raw_locators:
+        if not isinstance(item, dict) or "name" not in item or "time_beats" not in item:
+            raise CommandError("ERR_INVALID_PARAM", "Each locator requires 'name' and 'time_beats'.")
+        name = str(item["name"])
+        time_beats = float(item["time_beats"])
+        if time_beats < 0.0:
+            raise CommandError("ERR_INVALID_PARAM", "Locator time_beats must be >= 0.")
+        key = round(time_beats, 3)
+        if key in seen:
+            ordered[seen[key]] = (time_beats, name)
+        else:
+            seen[key] = len(ordered)
+            ordered.append((time_beats, name))
+    return ordered
+
+
 def handle_set_locators(ctx, params):
+    check_revision(ctx, params)
     live_song = ctx.get_song()
-    locators = params.get("locators") or []
+    normalized_locators = _normalize_locators_input(params.get("locators") or [])
     clear_existing = bool(params.get("clear_existing", False))
+    has_scheduler = callable(getattr(ctx, "schedule_message", None))
 
     orig_time = float(live_song.current_song_time)
-    was_playing = bool(live_song.is_playing)
-    if was_playing:
+    if bool(live_song.is_playing):
         live_song.stop_playing()
 
-    applied = []
-    pending_renames = []
-    try:
-        if clear_existing:
-            existing_times = [float(cp.time) for cp in list(getattr(live_song, "cue_points", []))]
-            for t_val in existing_times:
-                live_song.current_song_time = t_val
-                live_song.set_or_delete_cue()
-
-        for item in locators:
-            name = str(item["name"])
-            time_beats = float(item["time_beats"])
-            if time_beats < 0.0:
-                raise CommandError("ERR_INVALID_PARAM", "Locator time_beats must be >= 0.")
-
-            existing = _find_cue_at(live_song, time_beats)
-            if existing is not None:
-                existing.name = name
-                applied.append({"name": existing.name, "time_beats": round(float(existing.time), 4), "action": "renamed"})
-            else:
-                live_song.current_song_time = time_beats
-                live_song.set_or_delete_cue()
-                created = _find_cue_at(live_song, time_beats)
-                if created is not None:
-                    created.name = name
-                    applied.append({"name": created.name, "time_beats": round(float(created.time), 4), "action": "created"})
+    if not has_scheduler:
+        has_undo_tx = callable(getattr(live_song, "begin_undo_step", None)) and callable(
+            getattr(live_song, "end_undo_step", None)
+        )
+        if has_undo_tx:
+            live_song.begin_undo_step()
+        applied = []
+        cleared_count = 0
+        try:
+            if clear_existing:
+                existing_times = [float(cp.time) for cp in list(getattr(live_song, "cue_points", []))]
+                for t_val in existing_times:
+                    live_song.current_song_time = t_val
+                    live_song.set_or_delete_cue()
+                    cleared_count += 1
+            for time_beats, name in normalized_locators:
+                existing = _find_cue_at(live_song, time_beats)
+                if existing is not None:
+                    existing.name = name
+                    applied.append(
+                        {"name": existing.name, "time_beats": round(float(existing.time), 4), "action": "renamed"}
+                    )
                 else:
-                    # Live 12 commits cue points asynchronously when multiple cues are added rapidly;
-                    # schedule a lightweight post-tick pass to ensure creation & naming finish cleanly.
-                    pending_renames.append((time_beats, name))
-                    applied.append({"name": name, "time_beats": round(time_beats, 4), "action": "scheduled"})
-
-        if pending_renames and callable(getattr(ctx, "schedule_message", None)):
-            pending_tuple = tuple(pending_renames)
-
-            def _finalize_pending_cues(remaining=pending_tuple, restore_time=orig_time):
-                if not remaining:
-                    try:
-                        live_song.current_song_time = restore_time
-                    except Exception:
-                        pass
-                    return
-                t_beats, cue_name = remaining[0]
-                rest = remaining[1:]
-                try:
-                    cp = _find_cue_at(live_song, t_beats)
-                    if cp is None:
-                        live_song.current_song_time = t_beats
-                        live_song.set_or_delete_cue()
-                        cp = _find_cue_at(live_song, t_beats)
-                    if cp is not None:
-                        cp.name = cue_name
-                    else:
-                        # Retry naming on next tick after toggle commits
-                        ctx.schedule_message(1, lambda tb=t_beats, nm=cue_name: _rename_cue_if_present(live_song, tb, nm))
-                except Exception:
-                    pass
-                ctx.schedule_message(1, lambda r=rest, rt=restore_time: _finalize_pending_cues(r, rt))
-
-            ctx.schedule_message(1, _finalize_pending_cues)
-    finally:
-        if not pending_renames:
+                    live_song.current_song_time = time_beats
+                    live_song.set_or_delete_cue()
+                    created = _find_cue_at(live_song, time_beats)
+                    if created is not None:
+                        created.name = name
+                    applied.append({"name": name, "time_beats": round(time_beats, 4), "action": "created"})
+            if hasattr(ctx, "bump_revision"):
+                ctx.bump_revision()
+        finally:
             live_song.current_song_time = orig_time
+            if has_undo_tx:
+                live_song.end_undo_step()
+        return {"locators": applied, "cleared_count": cleared_count}
 
-    return {"locators": applied}
+    # Live 12 commits current_song_time across main-thread ticks before set_or_delete_cue() sees it.
+    # Run clear -> create/rename -> restore cursor sequentially across ticks via DeferredResponse.
+    def _run_deferred(resolve, reject):
+        applied = []
+        state = {"cleared": 0}
+        delete_queue = (
+            [float(cp.time) for cp in list(getattr(live_song, "cue_points", []))]
+            if clear_existing
+            else []
+        )
+        create_queue = list(normalized_locators)
+
+        def _finish():
+            try:
+                live_song.current_song_time = orig_time
+            except Exception:
+                pass
+            if hasattr(ctx, "bump_revision"):
+                ctx.bump_revision()
+            resolve({"locators": applied, "cleared_count": state["cleared"]})
+
+        def _process_creates():
+            if getattr(ctx, "_disconnected", False):
+                reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                return
+            try:
+                while create_queue:
+                    t_beats, cue_name = create_queue.pop(0)
+                    existing = _find_cue_at(live_song, t_beats)
+                    if existing is not None:
+                        existing.name = cue_name
+                        applied.append(
+                            {
+                                "name": existing.name,
+                                "time_beats": round(float(existing.time), 4),
+                                "action": "renamed",
+                            }
+                        )
+                        continue
+
+                    # Park cursor and wait 1 tick before toggling cue on so Live uses exact t_beats
+                    live_song.current_song_time = t_beats
+
+                    def _toggle_create(tb=t_beats, nm=cue_name, seek_attempt=0):
+                        if getattr(ctx, "_disconnected", False):
+                            reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                            return
+                        try:
+                            if abs(float(live_song.current_song_time) - tb) > 0.02 and seek_attempt < 2:
+                                live_song.current_song_time = tb
+                                ctx.schedule_message(
+                                    1, lambda t=tb, n=nm, a=seek_attempt + 1: _toggle_create(t, n, a)
+                                )
+                                return
+                            cp = _find_cue_at(live_song, tb)
+                            if cp is not None:
+                                cp.name = nm
+                                applied.append(
+                                    {"name": cp.name, "time_beats": round(float(cp.time), 4), "action": "renamed"}
+                                )
+                                _process_creates()
+                                return
+                            live_song.set_or_delete_cue()
+
+                            def _name_created(tb2=tb, nm2=nm, name_attempt=0):
+                                if getattr(ctx, "_disconnected", False):
+                                    reject(
+                                        CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down.")
+                                    )
+                                    return
+                                try:
+                                    created = _find_cue_at(live_song, tb2)
+                                    if created is None and name_attempt < 2:
+                                        ctx.schedule_message(
+                                            1, lambda t=tb2, n=nm2, a=name_attempt + 1: _name_created(t, n, a)
+                                        )
+                                        return
+                                    if created is not None:
+                                        created.name = nm2
+                                        applied.append(
+                                            {
+                                                "name": created.name,
+                                                "time_beats": round(float(created.time), 4),
+                                                "action": "created",
+                                            }
+                                        )
+                                    else:
+                                        applied.append(
+                                            {"name": nm2, "time_beats": round(tb2, 4), "action": "unverified"}
+                                        )
+                                    _process_creates()
+                                except Exception as exc:
+                                    reject(exc)
+
+                            ctx.schedule_message(1, _name_created)
+                        except Exception as exc:
+                            reject(exc)
+
+                    ctx.schedule_message(1, _toggle_create)
+                    return
+
+                _finish()
+            except Exception as exc:
+                reject(exc)
+
+        def _process_deletes():
+            if getattr(ctx, "_disconnected", False):
+                reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                return
+            try:
+                while delete_queue:
+                    t_val = delete_queue.pop(0)
+                    cp = _find_cue_at(live_song, t_val)
+                    if cp is None:
+                        continue
+                    live_song.current_song_time = float(cp.time)
+
+                    def _toggle_delete(tb=float(cp.time), seek_attempt=0):
+                        if getattr(ctx, "_disconnected", False):
+                            reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                            return
+                        try:
+                            if abs(float(live_song.current_song_time) - tb) > 0.02 and seek_attempt < 2:
+                                live_song.current_song_time = tb
+                                ctx.schedule_message(
+                                    1, lambda t=tb, a=seek_attempt + 1: _toggle_delete(t, a)
+                                )
+                                return
+                            if _find_cue_at(live_song, tb) is not None:
+                                live_song.set_or_delete_cue()
+                                state["cleared"] += 1
+                            ctx.schedule_message(1, _process_deletes)
+                        except Exception as exc:
+                            reject(exc)
+
+                    ctx.schedule_message(1, _toggle_delete)
+                    return
+
+                _process_creates()
+            except Exception as exc:
+                reject(exc)
+
+        _process_deletes()
+
+    return DeferredResponse(_run_deferred)
 
 
-def _rename_cue_if_present(live_song, time_beats, name):
-    cp = _find_cue_at(live_song, time_beats)
-    if cp is not None:
-        cp.name = name
+def _stop_all_clips_immediate(live_song):
+    """Stop all Session clips immediately (unquantized=False when supported by Live LOM)."""
+    stop_fn = getattr(live_song, "stop_all_clips", None)
+    if not callable(stop_fn):
+        return
+    try:
+        stop_fn(False)
+    except TypeError:
+        stop_fn()
+
+
+def _apply_loop_settings(live_song, start_beat, end_beat, loop):
+    if end_beat is not None and float(end_beat) > start_beat:
+        live_song.loop_start = start_beat
+        live_song.loop_length = float(end_beat) - start_beat
+    live_song.loop = bool(loop)
+
+
+def _start_arrangement_playback(live_song, start_beat):
+    live_song.current_song_time = start_beat
+    if callable(getattr(live_song, "continue_playing", None)):
+        live_song.continue_playing()
+    else:
+        live_song.start_playing()
+    # Guard against continue_playing() resuming from a stale paused cursor:
+    # re-anchoring current_song_time immediately ensures exact start_beat.
+    if abs(float(live_song.current_song_time) - start_beat) > 0.05:
+        live_song.current_song_time = start_beat
+
+
+def _build_arrangement_state(live_song, start_beat, end_beat, bpb, action):
+    cur_beat = float(live_song.current_song_time)
+    return {
+        "action": action,
+        "is_playing": bool(live_song.is_playing),
+        "mode": "arrangement",
+        "start_beat": round(start_beat, 4),
+        "end_beat": round(float(end_beat), 4) if end_beat is not None else None,
+        "current_beat": round(cur_beat, 4),
+        "current_bar": round(cur_beat / bpb + 1.0, 3),
+        "loop": bool(live_song.loop),
+        "loop_start_beat": round(float(getattr(live_song, "loop_start", 0.0)), 4),
+        "loop_length_beats": round(float(getattr(live_song, "loop_length", 0.0)), 4),
+        "back_to_arranger": bool(getattr(live_song, "back_to_arranger", False)),
+    }
 
 
 def handle_play_section(ctx, params):
     live_song = ctx.get_song()
-    action = str(params.get("action", "play")).lower()
+    bpb = _beats_per_bar(live_song)
+    action = str(params.get("action", "play")).strip().lower()
+    if action not in ("play", "stop", "prepare"):
+        raise CommandError(
+            "ERR_INVALID_PARAM",
+            "action must be 'play', 'stop', or 'prepare'; got '%s'." % action,
+        )
     if action == "stop":
         live_song.stop_playing()
         if params.get("stop_clips", False):
-            live_song.stop_all_clips()
-        return {"is_playing": False, "action": "stop"}
+            _stop_all_clips_immediate(live_song)
+        cur_beat = float(live_song.current_song_time)
+        return {
+            "is_playing": bool(live_song.is_playing),
+            "action": "stop",
+            "current_beat": round(cur_beat, 4),
+            "current_bar": round(cur_beat / bpb + 1.0, 3),
+            "back_to_arranger": bool(getattr(live_song, "back_to_arranger", False)),
+        }
 
-    mode = str(params.get("mode", "arrangement")).lower()
+    mode = str(params.get("mode", "arrangement")).strip().lower()
+    if mode not in ("arrangement", "session"):
+        raise CommandError(
+            "ERR_INVALID_PARAM",
+            "mode must be 'arrangement' or 'session'; got '%s'." % mode,
+        )
     stop_first = bool(params.get("stop_first", True))
-    if stop_first and live_song.is_playing:
-        live_song.stop_playing()
 
     if mode == "session":
+        if stop_first and live_song.is_playing:
+            live_song.stop_playing()
         scene_index = params.get("scene_index")
         clip_slots = params.get("clip_slots") or []
         fired = []
@@ -272,46 +489,158 @@ def handle_play_section(ctx, params):
 
         if not live_song.is_playing:
             live_song.start_playing()
-        return {"is_playing": True, "mode": "session", "fired": fired}
 
-    # Arrangement mode: stop Session override, clear back_to_arranger, position playhead,
-    # and call continue_playing() so Live starts at exact start_beat instead of last mouse marker.
-    live_song.stop_all_clips()
-    if hasattr(live_song, "back_to_arranger"):
-        live_song.back_to_arranger = False
+        def _session_result():
+            return {
+                "action": "play",
+                "is_playing": bool(live_song.is_playing),
+                "mode": "session",
+                "fired": fired,
+                "current_beat": round(float(live_song.current_song_time), 4),
+            }
 
+        if not bool(live_song.is_playing) and callable(getattr(ctx, "schedule_message", None)):
+            def _wait_session_start(resolve, reject):
+                def _finish():
+                    try:
+                        resolve(_session_result())
+                    except Exception as exc:
+                        reject(exc)
+
+                ctx.schedule_message(1, _finish)
+
+            return DeferredResponse(_wait_session_start)
+        return _session_result()
+
+    # Arrangement mode: commit stop_playing + stop_all_clips(False) + back_to_arranger=False +
+    # loop bounds + exact current_song_time across Live main-thread ticks before replying, so
+    # returned transport fields reflect settled Live state and playhead never resumes stale position.
     start_beat = float(params.get("start_beat", 0.0))
+    if start_beat < 0.0:
+        raise CommandError("ERR_INVALID_PARAM", "start_beat must be >= 0.")
     end_beat = params.get("end_beat")
     loop = bool(params.get("loop", False))
+    prepared = bool(params.get("prepared", False))
+    has_scheduler = callable(getattr(ctx, "schedule_message", None))
 
-    if end_beat is not None and float(end_beat) > start_beat:
-        live_song.loop_start = start_beat
-        live_song.loop_length = float(end_beat) - start_beat
-        live_song.loop = loop
-    else:
-        live_song.loop = loop
+    def _prepare_stopped_arrangement():
+        live_song.stop_playing()
+        _stop_all_clips_immediate(live_song)
+        if hasattr(live_song, "back_to_arranger"):
+            live_song.back_to_arranger = False
+        _apply_loop_settings(live_song, start_beat, end_beat, loop)
+        live_song.current_song_time = start_beat
 
-    live_song.current_song_time = start_beat
-    if callable(getattr(live_song, "continue_playing", None)):
-        live_song.continue_playing()
-    else:
-        live_song.start_playing()
+    def _is_prepared_clean():
+        if bool(live_song.is_playing):
+            return False
+        if bool(getattr(live_song, "back_to_arranger", False)):
+            return False
+        if bool(live_song.loop) != loop:
+            return False
+        if abs(float(live_song.current_song_time) - start_beat) > 0.05:
+            return False
+        return True
 
-    # Reinforce back_to_arranger=False on next tick in case Live toggled it during clip stop
-    if hasattr(live_song, "back_to_arranger") and callable(getattr(ctx, "schedule_message", None)):
-        def _clear_back_to_arranger():
+    def _verify_playing_state():
+        bta_dirty = bool(getattr(live_song, "back_to_arranger", False))
+        loop_dirty = bool(live_song.loop) != loop
+        not_playing = not bool(live_song.is_playing)
+        cur_beat = float(live_song.current_song_time)
+        tempo = max(20.0, float(getattr(live_song, "tempo", 120.0)))
+        # Allow normal playback advance across 1-2 ControlSurface ticks (~100-250ms)
+        max_advance = max(1.0, (tempo / 60.0) * 0.5)
+        pos_jumped = (cur_beat < start_beat - 0.1) or (cur_beat > start_beat + max_advance)
+        return bta_dirty, loop_dirty, not_playing, pos_jumped
+
+    if not has_scheduler:
+        if action == "prepare":
+            _prepare_stopped_arrangement()
+            return _build_arrangement_state(live_song, start_beat, end_beat, bpb, "prepare")
+        if not prepared or stop_first:
+            _prepare_stopped_arrangement()
+        else:
+            if hasattr(live_song, "back_to_arranger"):
+                live_song.back_to_arranger = False
+            _apply_loop_settings(live_song, start_beat, end_beat, loop)
+        _start_arrangement_playback(live_song, start_beat)
+        return _build_arrangement_state(live_song, start_beat, end_beat, bpb, "play")
+
+    def _run_deferred(resolve, reject):
+        if getattr(ctx, "_disconnected", False):
+            reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+            return
+
+        if action == "prepare":
+            _prepare_stopped_arrangement()
+
+            def _verify_prepare(attempt=0):
+                if getattr(ctx, "_disconnected", False):
+                    reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                    return
+                try:
+                    if not _is_prepared_clean() and attempt < 3:
+                        _prepare_stopped_arrangement()
+                        ctx.schedule_message(1, lambda a=attempt + 1: _verify_prepare(a))
+                        return
+                    resolve(_build_arrangement_state(live_song, start_beat, end_beat, bpb, "prepare"))
+                except Exception as exc:
+                    reject(exc)
+
+            ctx.schedule_message(1, lambda: _verify_prepare(0))
+            return
+
+        def _verify_started(attempt=0):
+            if getattr(ctx, "_disconnected", False):
+                reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                return
             try:
-                if getattr(live_song, "back_to_arranger", False):
-                    live_song.back_to_arranger = False
-            except Exception:
-                pass
-        ctx.schedule_message(1, _clear_back_to_arranger)
+                bta_dirty, loop_dirty, not_playing, pos_jumped = _verify_playing_state()
+                if (bta_dirty or loop_dirty or not_playing or pos_jumped) and attempt < 2:
+                    if bta_dirty and hasattr(live_song, "back_to_arranger"):
+                        _stop_all_clips_immediate(live_song)
+                        live_song.back_to_arranger = False
+                    if loop_dirty:
+                        _apply_loop_settings(live_song, start_beat, end_beat, loop)
+                    if not_playing:
+                        _start_arrangement_playback(live_song, start_beat)
+                    elif pos_jumped:
+                        live_song.current_song_time = start_beat
+                    ctx.schedule_message(1, lambda a=attempt + 1: _verify_started(a))
+                    return
+                resolve(_build_arrangement_state(live_song, start_beat, end_beat, bpb, "play"))
+            except Exception as exc:
+                reject(exc)
 
-    return {
-        "is_playing": True,
-        "mode": "arrangement",
-        "start_beat": start_beat,
-        "end_beat": float(end_beat) if end_beat is not None else None,
-        "loop": bool(live_song.loop),
-        "back_to_arranger": bool(getattr(live_song, "back_to_arranger", False)),
-    }
+        if prepared:
+            # Already stopped, disarmed, and parked at start_beat by prior action='prepare'
+            if hasattr(live_song, "back_to_arranger") and getattr(live_song, "back_to_arranger", False):
+                live_song.back_to_arranger = False
+            _apply_loop_settings(live_song, start_beat, end_beat, loop)
+            _start_arrangement_playback(live_song, start_beat)
+            ctx.schedule_message(1, lambda: _verify_started(0))
+            return
+
+        # Full two-phase Arrangement start: Tick 0 stop+seek, Tick 1 commit+play, Tick 2 verify
+        _prepare_stopped_arrangement()
+
+        def _phase_start(prep_attempt=0):
+            if getattr(ctx, "_disconnected", False):
+                reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                return
+            try:
+                if not _is_prepared_clean() and prep_attempt < 2:
+                    _prepare_stopped_arrangement()
+                    ctx.schedule_message(1, lambda a=prep_attempt + 1: _phase_start(a))
+                    return
+                if hasattr(live_song, "back_to_arranger"):
+                    live_song.back_to_arranger = False
+                _apply_loop_settings(live_song, start_beat, end_beat, loop)
+                _start_arrangement_playback(live_song, start_beat)
+                ctx.schedule_message(1, lambda: _verify_started(0))
+            except Exception as exc:
+                reject(exc)
+
+        ctx.schedule_message(1, lambda: _phase_start(0))
+
+    return DeferredResponse(_run_deferred)

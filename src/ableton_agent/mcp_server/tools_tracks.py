@@ -75,9 +75,11 @@ def register_track_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             if color_index is not None:
                 payload["color_index"] = color_index
             if device_uri_or_query:
-                uri, _ = ctx.resolve_uri_from_query(device_uri_or_query, category=device_category)
+                uri, cat_hint = ctx.resolve_uri_from_query(device_uri_or_query, category=device_category)
                 payload["device_uri"] = uri
-            return ctx.client.send_command("create_track", payload, timeout_sec=20.0)
+                if cat_hint:
+                    payload["category_hint"] = cat_hint
+            return ctx.create_track_with_warmup(payload, timeout_sec=20.0)
 
         return run_tool(_op)
 
@@ -95,6 +97,24 @@ def register_track_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             if expected_revision is not None:
                 payload["expected_revision"] = expected_revision
             return ctx.client.send_command("delete_track", payload, timeout_sec=10.0)
+
+        return run_tool(_op)
+
+    @mcp.tool()
+    def rename_track(
+        track_ref: int | str,
+        name: str,
+        color_index: int | None = None,
+    ) -> str:
+        """Rename (and optionally recolor) an existing regular or return track in one atomic Undo step.
+        Useful for reusing Live's default template tracks (e.g. '1-MIDI', '2-MIDI') instead of deleting them.
+        """
+
+        def _op():
+            payload: dict = {"track_ref": track_ref, "name": name}
+            if color_index is not None:
+                payload["color_index"] = color_index
+            return ctx.client.send_command("rename_track", payload, timeout_sec=10.0)
 
         return run_tool(_op)
 

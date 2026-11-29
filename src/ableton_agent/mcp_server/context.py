@@ -75,10 +75,16 @@ class ServiceContext:
         """Accept either a Live browser URI or a human query resolved via local SQLite index."""
         text = uri_or_query.strip()
         if text.startswith("query:") or "://" in text or text.startswith("userlibrary:") or text.startswith("pack:"):
-            return text, category
+            if category:
+                return text, category
+            item = self.store.get_item_by_uri(text)
+            return text, (str(item["category"]) if item and item.get("category") else None)
 
         exact = self.store.find_exact_device_uri(text, category=category)
         if exact:
+            if not category:
+                item = self.store.get_item_by_uri(exact)
+                return exact, str(item["category"]) if item else None
             return exact, category
 
         hits = self.store.search(text, category=category, limit=1)
@@ -89,7 +95,8 @@ class ServiceContext:
         if category:
             exact_any = self.store.find_exact_device_uri(text, category=None)
             if exact_any:
-                return exact_any, None
+                item = self.store.get_item_by_uri(exact_any)
+                return exact_any, str(item["category"]) if item else None
             hits_any = self.store.search(text, category=None, limit=1)
             if hits_any:
                 return str(hits_any[0]["uri"]), str(hits_any[0]["category"])
@@ -103,6 +110,90 @@ class ServiceContext:
             f"No browser item matched '{text}' (category={category}). "
             "Use search_browser() to explore available presets/devices."
         )
+
+    def warm_uri_in_live(self, uri: str, category_hint: str | None = None) -> bool:
+        """Populate Live Remote Script's in-memory browser_uri_cache for a known URI without mutating SQLite."""
+        item = self.store.get_item_by_uri(uri)
+        cat = category_hint or (str(item["category"]) if item else None)
+        if not cat:
+            return False
+        depth = max(2, min(8, int(item["depth"]))) if item and item.get("depth") else 4
+        scan_id: str | None = None
+        done = False
+        try:
+            for _ in range(40):
+                payload: dict[str, Any] = {
+                    "categories": [cat],
+                    "max_depth": depth,
+                    "time_budget_ms": 10.0,
+                    "max_items": 500,
+                }
+                if scan_id is not None:
+                    payload["scan_id"] = scan_id
+                res = self.client.send_command(
+                    "scan_browser_chunk", payload, timeout_sec=15.0, priority="background"
+                )
+                scan_id = res.get("scan_id")
+                done = bool(res.get("done"))
+                if any(str(it.get("uri", "")) == uri for it in (res.get("items") or [])):
+                    return True
+                if done:
+                    break
+            return False
+        finally:
+            if scan_id and not done:
+                try:
+                    self.client.send_command(
+                        "close_browser_scan",
+                        {"scan_id": scan_id},
+                        timeout_sec=3.0,
+                        priority="background",
+                    )
+                except Exception:
+                    pass
+
+    def load_device_with_warmup(
+        self, payload: dict[str, Any], *, timeout_sec: float = 20.0
+    ) -> dict[str, Any]:
+        try:
+            return self.client.send_command("load_device", payload, timeout_sec=timeout_sec)
+        except AbletonError as exc:
+            if exc.code == "ERR_DEVICE_NOT_FOUND" and payload.get("uri"):
+                if self.warm_uri_in_live(str(payload["uri"]), payload.get("category_hint")):
+                    return self.client.send_command("load_device", payload, timeout_sec=timeout_sec)
+            raise
+
+    def create_track_with_warmup(
+        self, payload: dict[str, Any], *, timeout_sec: float = 20.0
+    ) -> dict[str, Any]:
+        try:
+            return self.client.send_command("create_track", payload, timeout_sec=timeout_sec)
+        except AbletonError as exc:
+            if exc.code == "ERR_DEVICE_NOT_FOUND" and payload.get("device_uri"):
+                if self.warm_uri_in_live(str(payload["device_uri"]), payload.get("category_hint")):
+                    # Guard against an older un-restarted Remote Script that created the empty track before failing load_device
+                    t_name = payload.get("name")
+                    if t_name:
+                        ov = self.client.send_command("get_project_overview", {}, timeout_sec=5.0)
+                        for tr in reversed(ov.get("tracks") or []):
+                            if tr.get("name") == t_name and not tr.get("devices"):
+                                load_p: dict[str, Any] = {
+                                    "track_ref": tr["index"],
+                                    "uri": payload["device_uri"],
+                                    "position": "end",
+                                }
+                                if payload.get("category_hint"):
+                                    load_p["category_hint"] = payload["category_hint"]
+                                ld = self.client.send_command("load_device", load_p, timeout_sec=timeout_sec)
+                                return {
+                                    "index": tr["index"],
+                                    "kind": "track",
+                                    "type": payload.get("track_type", "midi"),
+                                    "name": tr["name"],
+                                    "loaded_devices": ld.get("added_devices", []),
+                                }
+                    return self.client.send_command("create_track", payload, timeout_sec=timeout_sec)
+            raise
 
 
 def dump_json(payload: dict[str, Any]) -> str:

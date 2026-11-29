@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sys
@@ -39,10 +40,20 @@ def install_antigravity_plugin(target_dir: Path | None = None) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     if dest.exists():
-        shutil.rmtree(dest)
+        # Clear stale files inside dest without deleting dest root itself (Windows IDE may hold a handle on dest)
+        for child in list(dest.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+
     shutil.copytree(
         source,
         dest,
+        dirs_exist_ok=True,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
 
@@ -82,6 +93,43 @@ def install_antigravity_plugin(target_dir: Path | None = None) -> Path:
         )
 
     return dest
+
+
+_STAMPED_PLUGIN_FILES = frozenset({"mcp_config.json", "hooks.json"})
+
+
+def _plugin_digest(directory: Path) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    if not directory.is_dir():
+        return digests
+    for p in sorted(directory.rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts or p.suffix == ".pyc":
+            continue
+        rel = p.relative_to(directory).as_posix()
+        if rel in _STAMPED_PLUGIN_FILES:
+            continue
+        digests[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return digests
+
+
+def check_antigravity_plugin_sync(target_dir: Path | None = None) -> tuple[bool, str]:
+    """Check whether the globally installed Antigravity plugin matches bundled source files."""
+    dest = target_dir or antigravity_global_plugin_dir()
+    if not (dest / "plugin.json").is_file():
+        return False, "Not globally installed"
+    source = locate_plugin_source()
+    src_map = _plugin_digest(source)
+    dst_map = _plugin_digest(dest)
+    if src_map == dst_map:
+        return True, f"Up to date at {dest} ({len(src_map)} files matched)"
+    missing = set(src_map) - set(dst_map)
+    extra = set(dst_map) - set(src_map)
+    modified = [k for k in src_map if k in dst_map and src_map[k] != dst_map[k]]
+    return (
+        False,
+        f"Out of sync at {dest} (missing={len(missing)}, modified={len(modified)}, extra={len(extra)}; "
+        "run `ableton-agent install --antigravity`)",
+    )
 
 
 def remove_antigravity_plugin(target_dir: Path | None = None) -> bool:

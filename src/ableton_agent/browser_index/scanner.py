@@ -10,6 +10,7 @@ from ableton_agent.client import AbletonClient
 
 QUICK_CATEGORIES = [
     "audio_effects",
+    "midi_effects",
     "instruments",
     "user_library",
     "drums",
@@ -44,60 +45,69 @@ def sync_browser_index(
     (max_depth=2) in a few seconds; set quick=False for a full deep scan including Packs.
     """
     if categories is not None:
-        target_cats = list(categories)
-        eff_depth = max_depth if max_depth is not None else (2 if quick else 6)
+        passes = [(list(categories), max_depth if max_depth is not None else (2 if quick else 6))]
+        clear_cats = list(categories)
     elif quick:
-        target_cats = list(QUICK_CATEGORIES)
-        eff_depth = max_depth if max_depth is not None else 2
+        if max_depth is not None:
+            passes = [(list(QUICK_CATEGORIES), max_depth)]
+        else:
+            passes = [
+                (["audio_effects", "midi_effects", "user_library"], 3),
+                (["instruments", "drums", "sounds"], 2),
+            ]
+        clear_cats = list(QUICK_CATEGORIES)
     else:
-        target_cats = list(DEFAULT_CATEGORIES)
-        eff_depth = max_depth if max_depth is not None else 6
+        passes = [(list(DEFAULT_CATEGORIES), max_depth if max_depth is not None else 6)]
+        clear_cats = list(DEFAULT_CATEGORIES)
 
     t0 = time.monotonic()
 
     if clear_first:
-        store.clear_categories(target_cats)
+        store.clear_categories(clear_cats)
 
-    scan_id: str | None = None
     chunks = 0
     total_written = 0
     batch_buffer: list[dict[str, Any]] = []
+    seen_uris: set[str] = set()
 
-    while True:
-        payload: dict[str, Any] = {
-            "categories": target_cats,
-            "max_depth": eff_depth,
-            "time_budget_ms": time_budget_ms,
-            "max_items": max_items_per_chunk,
-        }
-        if scan_id is not None:
-            payload["scan_id"] = scan_id
+    for pass_cats, pass_depth in passes:
+        scan_id: str | None = None
+        while True:
+            payload: dict[str, Any] = {
+                "categories": pass_cats,
+                "max_depth": pass_depth,
+                "time_budget_ms": time_budget_ms,
+                "max_items": max_items_per_chunk,
+            }
+            if scan_id is not None:
+                payload["scan_id"] = scan_id
 
-        res = client.send_command(
-            "scan_browser_chunk",
-            payload,
-            timeout_sec=15.0,
-            priority="background",
-        )
-        scan_id = res.get("scan_id")
-        items = res.get("items") or []
-        chunks += 1
-        if items:
-            batch_buffer.extend(items)
+            res = client.send_command(
+                "scan_browser_chunk",
+                payload,
+                timeout_sec=15.0,
+                priority="background",
+            )
+            scan_id = res.get("scan_id")
+            items = res.get("items") or []
+            chunks += 1
+            for item in items:
+                uri = str(item.get("uri", ""))
+                if uri and uri not in seen_uris:
+                    seen_uris.add(uri)
+                    batch_buffer.append(item)
             if len(batch_buffer) >= 1000:
                 total_written += store.upsert_items(batch_buffer, rebuild_fts=False)
                 batch_buffer.clear()
 
-        if res.get("done", False):
-            break
+            if res.get("done", False):
+                break
 
     if batch_buffer:
         total_written += store.upsert_items(batch_buffer, rebuild_fts=True)
     else:
         # Ensure FTS5 stays synchronized after batched inserts
-        store.upsert_items([], rebuild_fts=True)
-        with store._connect() as conn:  # noqa: SLF001
-            store._rebuild_fts_locked(conn)  # noqa: SLF001
+        store.rebuild_fts()
 
     elapsed_sec = round(time.monotonic() - t0, 2)
     stats = store.stats()
@@ -105,6 +115,6 @@ def sync_browser_index(
         "synced_items": total_written,
         "chunks": chunks,
         "elapsed_sec": elapsed_sec,
-        "categories": target_cats,
+        "categories": clear_cats,
         "index_stats": stats,
     }

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ableton-agent"
-version = "0.1.0"
+version = "0.2.2"
 description = "Ableton Live 12.1+ AI music production MCP server, modular Remote Script, and Antigravity plugin suite."
 readme = "README.md"
 license = { file = "LICENSE" }

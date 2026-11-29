@@ -1,5 +1,6 @@
 """Localhost-only framed TCP server running in daemon threads inside Ableton Live."""
 
+import os
 import socket
 import threading
 import traceback
@@ -30,7 +31,15 @@ class FramedTcpServer:
 
     def start(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if os.name == "nt":
+            excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if excl is not None:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, excl, 1)
+                except OSError:
+                    pass
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((self._host, self._port))
         sock.listen(8)
         sock.settimeout(0.5)
@@ -106,14 +115,17 @@ class FramedTcpServer:
                 except EOFError:
                     break
                 except FramingError as exc:
-                    send_frame(
-                        client_sock,
-                        {
-                            "id": None,
-                            "ok": False,
-                            "error": {"code": "ERR_PROTOCOL", "message": str(exc), "details": {}},
-                        },
-                    )
+                    try:
+                        send_frame(
+                            client_sock,
+                            {
+                                "id": None,
+                                "ok": False,
+                                "error": {"code": "ERR_PROTOCOL", "message": str(exc), "details": {}},
+                            },
+                        )
+                    except OSError:
+                        pass
                     break
                 except OSError:
                     break

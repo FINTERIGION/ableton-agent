@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -140,9 +141,15 @@ def record_loopback_wav(
         )
         try:
             stream.start_stream()
+            t_start = time.monotonic()
             if callable(on_stream_ready):
                 on_stream_ready()
-            stop_evt.wait(timeout=duration_sec)
+            # on_stream_ready() includes multi-tick transport setup BEFORE audio starts playing;
+            # only credit at most 0.10s (post-start verification tick) so musical tail is never truncated.
+            elapsed = time.monotonic() - t_start
+            post_start_credit = min(elapsed, 0.10)
+            remaining = max(0.25, duration_sec - post_start_credit)
+            stop_evt.wait(timeout=remaining)
         finally:
             stop_evt.set()
             try:

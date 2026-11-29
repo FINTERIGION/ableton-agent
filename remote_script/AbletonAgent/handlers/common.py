@@ -11,6 +11,13 @@ class CommandError(Exception):
         self.details = details or {}
 
 
+class DeferredResponse:
+    """Returned by non-undo main-thread handlers that settle across Live ticks before replying."""
+
+    def __init__(self, starter_fn):
+        self.starter_fn = starter_fn
+
+
 def track_kind_str(track):
     if getattr(track, "is_foldable", False):
         return "group"
@@ -29,7 +36,7 @@ def resolve_track(live_song, track_ref):
     all_tracks = list(live_song.tracks)
     return_tracks = list(live_song.return_tracks)
 
-    if isinstance(track_ref, int):
+    if isinstance(track_ref, int) and not isinstance(track_ref, bool):
         if 0 <= track_ref < len(all_tracks):
             return all_tracks[track_ref], "track", track_ref
         raise CommandError(
@@ -96,7 +103,7 @@ def resolve_track(live_song, track_ref):
 def resolve_device(track, device_ref):
     """Resolve a device on a track by index or case-insensitive name/class_name."""
     dev_list = list(track.devices)
-    if isinstance(device_ref, int):
+    if isinstance(device_ref, int) and not isinstance(device_ref, bool):
         if 0 <= device_ref < len(dev_list):
             return dev_list[device_ref], device_ref
         raise CommandError(
@@ -127,7 +134,7 @@ def resolve_device(track, device_ref):
 def resolve_parameter(device, param_key):
     """Find a DeviceParameter by index, exact name, case-insensitive name, or substring."""
     params = list(device.parameters)
-    if isinstance(param_key, int):
+    if isinstance(param_key, int) and not isinstance(param_key, bool):
         if 0 <= param_key < len(params):
             return params[param_key], param_key
         raise CommandError(

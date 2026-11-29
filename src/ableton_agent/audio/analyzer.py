@@ -81,6 +81,84 @@ GENRE_TARGETS: dict[str, GenreTarget] = {
         high_min_pct=2.0,
         high_max_pct=22.0,
     ),
+    "chillstep": GenreTarget(
+        name="Chillstep",
+        lufs_min=-13.5,
+        lufs_max=-9.5,
+        true_peak_max=-1.0,
+        crest_min=7.0,
+        sub_max_pct=34.0,
+        bass_min_pct=20.0,
+        bass_max_pct=48.0,
+        low_mid_max_pct=30.0,
+        high_min_pct=4.0,
+        high_max_pct=20.0,
+    ),
+    "melodic_techno": GenreTarget(
+        name="Melodic Techno",
+        lufs_min=-11.0,
+        lufs_max=-6.5,
+        true_peak_max=-1.0,
+        crest_min=5.0,
+        sub_max_pct=34.0,
+        bass_min_pct=22.0,
+        bass_max_pct=50.0,
+        low_mid_max_pct=26.0,
+        high_min_pct=6.0,
+        high_max_pct=25.0,
+    ),
+    "uk_garage": GenreTarget(
+        name="UK Garage (2-Step)",
+        lufs_min=-11.5,
+        lufs_max=-7.5,
+        true_peak_max=-1.0,
+        crest_min=6.0,
+        sub_max_pct=32.0,
+        bass_min_pct=22.0,
+        bass_max_pct=48.0,
+        low_mid_max_pct=28.0,
+        high_min_pct=6.0,
+        high_max_pct=26.0,
+    ),
+    "liquid_dnb": GenreTarget(
+        name="Liquid Drum & Bass",
+        lufs_min=-10.5,
+        lufs_max=-6.5,
+        true_peak_max=-1.0,
+        crest_min=5.5,
+        sub_max_pct=34.0,
+        bass_min_pct=18.0,
+        bass_max_pct=45.0,
+        low_mid_max_pct=26.0,
+        high_min_pct=8.0,
+        high_max_pct=30.0,
+    ),
+    "future_bass": GenreTarget(
+        name="Future Bass",
+        lufs_min=-10.5,
+        lufs_max=-6.0,
+        true_peak_max=-1.0,
+        crest_min=5.0,
+        sub_max_pct=32.0,
+        bass_min_pct=18.0,
+        bass_max_pct=45.0,
+        low_mid_max_pct=28.0,
+        high_min_pct=8.0,
+        high_max_pct=30.0,
+    ),
+    "dubstep": GenreTarget(
+        name="Dubstep / Melodic Dubstep",
+        lufs_min=-9.5,
+        lufs_max=-5.5,
+        true_peak_max=-1.0,
+        crest_min=4.5,
+        sub_max_pct=36.0,
+        bass_min_pct=20.0,
+        bass_max_pct=48.0,
+        low_mid_max_pct=26.0,
+        high_min_pct=8.0,
+        high_max_pct=32.0,
+    ),
     "general": GenreTarget(
         name="General Streaming",
         lufs_min=-15.0,
@@ -95,6 +173,45 @@ GENRE_TARGETS: dict[str, GenreTarget] = {
         high_max_pct=25.0,
     ),
 }
+
+GENRE_ALIASES: dict[str, str] = {
+    "lofi": "lofi_hiphop",
+    "lo_fi": "lofi_hiphop",
+    "chillhop": "lofi_hiphop",
+    "game_score": "ambient",
+    "score": "ambient",
+    "cinematic": "ambient",
+    "chill_step": "chillstep",
+    "chill_dubstep": "chillstep",
+    "melodic_house": "deep_house",
+    "house": "deep_house",
+    "outrun": "synthwave",
+    "retrowave": "synthwave",
+    "techno": "melodic_techno",
+    "ukg": "uk_garage",
+    "2step": "uk_garage",
+    "2_step": "uk_garage",
+    "garage": "uk_garage",
+    "dnb": "liquid_dnb",
+    "drum_and_bass": "liquid_dnb",
+    "liquid_drum_and_bass": "liquid_dnb",
+    "drum_&_bass": "liquid_dnb",
+    "futurebass": "future_bass",
+    "melodic_dubstep": "dubstep",
+    "riddim": "dubstep",
+    "brostep": "dubstep",
+}
+
+
+def resolve_genre_target(genre: str) -> tuple[str, GenreTarget]:
+    """Normalize genre keys/aliases to a canonical key and GenreTarget."""
+    norm = genre.strip().lower().replace("-", "_").replace(" ", "_").replace("/", "_")
+    while "__" in norm:
+        norm = norm.replace("__", "_")
+    canon = GENRE_ALIASES.get(norm, norm)
+    if canon in GENRE_TARGETS:
+        return canon, GENRE_TARGETS[canon]
+    return "general", GENRE_TARGETS["general"]
 
 BAND_DEFS: tuple[tuple[str, float, float], ...] = (
     ("sub", 20.0, 60.0),
@@ -175,6 +292,18 @@ def analyze_audio_array(
 
     n_samples = stereo.shape[0]
     duration_sec = n_samples / float(sample_rate) if sample_rate > 0 else 0.0
+
+    # Trim brief pre-playback silence (< -65 dBFS, up to 0.5s) so WASAPI startup cushion never skews LUFS/RMS
+    if n_samples > 0 and sample_rate > 0:
+        max_trim = min(int(0.5 * sample_rate), max(0, n_samples - int(0.45 * sample_rate)))
+        if max_trim > 0:
+            amp = np.max(np.abs(stereo[:max_trim]), axis=1)
+            active_idx = np.flatnonzero(amp >= 5.6e-4)  # ~ -65 dBFS
+            if active_idx.size > 0 and int(active_idx[0]) > 0:
+                stereo = stereo[int(active_idx[0]) :]
+                n_samples = stereo.shape[0]
+                duration_sec = n_samples / float(sample_rate)
+
     mono = 0.5 * (stereo[:, 0] + stereo[:, 1])
 
     rms_linear = float(np.sqrt(np.mean(stereo * stereo))) if n_samples else 0.0
@@ -236,7 +365,7 @@ def analyze_audio_array(
     band_pct, band_db = _band_energy_profile(mono, sample_rate)
 
     # Genre-aware diagnostics
-    target = GENRE_TARGETS.get(genre.lower(), GENRE_TARGETS["general"])
+    genre_key, target = resolve_genre_target(genre)
     warnings: list[str] = []
     suggestions: list[str] = []
 
@@ -279,6 +408,13 @@ def analyze_audio_array(
                 f"PHASE_ISSUE: Negative stereo correlation ({stereo_correlation}) causes cancellation in mono."
             )
             suggestions.append("Narrow `stereo_width` (<= 110%) on wide pads/keys and keep Bass/Kick centered.")
+        elif stereo_correlation < 0.2:
+            warnings.append(
+                f"LOW_STEREO_CORRELATION: Stereo correlation ({stereo_correlation}) is below release threshold (> 0.2)."
+            )
+            suggestions.append(
+                "Keep Bass/Kick centered (`stereo_width=0..95`) and trim excessive widening on chords/pads/reverb."
+            )
         if band_pct["low_mid"] > target.low_mid_max_pct:
             warnings.append(
                 f"MUDDY_LOW_MIDS: 250-800 Hz energy is {band_pct['low_mid']}% (target <= {target.low_mid_max_pct}%)."
@@ -291,6 +427,19 @@ def analyze_audio_array(
                 f"EXCESS_SUB: 20-60 Hz energy is {band_pct['sub']}% (target <= {target.sub_max_pct}%)."
             )
             suggestions.append("High-pass non-bass tracks above 100 Hz and trim sub-bass track volume by 1.5-3 dB.")
+        if band_pct["bass"] > target.bass_max_pct:
+            warnings.append(
+                f"BOOMY_BASS: 60-250 Hz energy is {band_pct['bass']}% (target <= {target.bass_max_pct}% for {target.name})."
+            )
+            suggestions.append("Trim Bass/Kick mid-bass (100-180 Hz) or lower Bass fader by 1.5-2.5 dB.")
+        elif (
+            band_pct["bass"] < target.bass_min_pct
+            and (band_pct["sub"] + band_pct["bass"]) < target.bass_min_pct
+        ):
+            warnings.append(
+                f"THIN_BASS: 60-250 Hz energy is {band_pct['bass']}% (target >= {target.bass_min_pct}% for {target.name})."
+            )
+            suggestions.append("Add `warmth` on Bass/Kick `channel_strip` or boost Bass/Kick track by 1.5-3 dB.")
         if band_pct["high"] > target.high_max_pct:
             warnings.append(
                 f"HARSH_HIGHS: 4-20 kHz energy is {band_pct['high']}% (target <= {target.high_max_pct}% for {target.name})."
@@ -300,9 +449,15 @@ def analyze_audio_array(
             warnings.append(
                 f"DULL_MIX: 4-20 kHz energy is only {band_pct['high']}% (target >= {target.high_min_pct}%)."
             )
-            suggestions.append("Add subtle +1 to +2 dB `air` on `master_chain` or raise hi-hat/percussion presence.")
+            if genre_key in ("future_bass", "dubstep", "liquid_dnb"):
+                suggestions.append(
+                    "Apply `ott_polish` (`amount=30..55`) on Leads/Supersaw chords or add +1 to +2 dB `air` on `master_chain`."
+                )
+            else:
+                suggestions.append("Add subtle +1 to +2 dB `air` on `master_chain` or raise hi-hat/percussion presence.")
 
     return {
+        "genre_key": genre_key,
         "genre_profile": target.name,
         "duration_sec": round(duration_sec, 2),
         "sample_rate": sample_rate,

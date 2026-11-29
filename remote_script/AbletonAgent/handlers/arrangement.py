@@ -1,7 +1,63 @@
 """Batch Arrangement layout and Session Clip automation envelope handlers."""
 
-from . import clips, song
-from .common import CommandError, resolve_device, resolve_parameter, resolve_track
+from . import clips, mixer, song
+from .common import CommandError, DeferredResponse, resolve_device, resolve_parameter, resolve_track
+
+
+def _stamp_clip_fitted(track, source_clip, cursor, remaining_beats):
+    """Stamp source_clip at cursor, temporarily trimming Session clip braces if source exceeds remaining_beats."""
+    clip_len = max(0.25, float(source_clip.length))
+    if clip_len <= remaining_beats + 1e-4:
+        track.duplicate_clip_to_arrangement(source_clip, cursor)
+        return False, None
+
+    # Save Session clip brace state and temporarily shorten so Arrangement stamp never bleeds past end_beat
+    orig_looping = bool(getattr(source_clip, "looping", False))
+    orig_loop_start = float(getattr(source_clip, "loop_start", 0.0))
+    orig_loop_end = float(getattr(source_clip, "loop_end", clip_len))
+    orig_start_marker = float(getattr(source_clip, "start_marker", 0.0))
+    orig_end_marker = float(getattr(source_clip, "end_marker", clip_len))
+
+    # Audio clips require warping=True to change loop/end markers cleanly
+    is_unwarped_audio = bool(getattr(source_clip, "is_audio_clip", False)) and not bool(
+        getattr(source_clip, "warping", True)
+    )
+    if is_unwarped_audio:
+        track.duplicate_clip_to_arrangement(source_clip, cursor)
+        return (
+            False,
+            "Unwarped audio clip '%s' (%.2f beats) exceeded section span %.2f beats and could not be auto-trimmed."
+            % (getattr(source_clip, "name", ""), clip_len, remaining_beats),
+        )
+
+    trimmed = False
+    warning = None
+    try:
+        try:
+            target_loop_end = orig_loop_start + remaining_beats
+            target_end_marker = orig_start_marker + remaining_beats
+            if orig_looping:
+                source_clip.loop_end = target_loop_end
+            source_clip.end_marker = target_end_marker
+            trimmed = True
+        except Exception as exc:
+            warning = (
+                "Could not auto-trim clip '%s' (%.2f beats) to fit %.2f beats (%s); clip may extend past section end."
+                % (getattr(source_clip, "name", ""), clip_len, remaining_beats, exc)
+            )
+        track.duplicate_clip_to_arrangement(source_clip, cursor)
+    finally:
+        if trimmed:
+            try:
+                if orig_looping:
+                    source_clip.loop_end = orig_loop_end
+                source_clip.end_marker = orig_end_marker
+                source_clip.loop_start = orig_loop_start
+                source_clip.start_marker = orig_start_marker
+                source_clip.looping = orig_looping
+            except Exception:
+                pass
+    return trimmed, warning
 
 
 def handle_batch_arrange(ctx, params):
@@ -16,7 +72,7 @@ def handle_batch_arrange(ctx, params):
 
     # Phase 1: Validate every placement before mutating Live state
     resolved_ops = []
-    touched_ranges = {}  # track_index -> [min_start, max_end]
+    touched_intervals = {}  # track_index -> list[(start_beat, end_beat)]
 
     for op in placements:
         track, kind, track_idx = resolve_track(live_song, op.get("track_ref"))
@@ -36,62 +92,85 @@ def handle_batch_arrange(ctx, params):
                 "Invalid beat range [%.2f, %.2f] for track '%s'." % (start_beat, end_beat, track.name),
             )
         resolved_ops.append((track, track_idx, track.clip_slots[slot_idx].clip, start_beat, end_beat))
-        if track_idx not in touched_ranges:
-            touched_ranges[track_idx] = [start_beat, end_beat]
-        else:
-            touched_ranges[track_idx][0] = min(touched_ranges[track_idx][0], start_beat)
-            touched_ranges[track_idx][1] = max(touched_ranges[track_idx][1], end_beat)
+        touched_intervals.setdefault(track_idx, []).append((start_beat, end_beat))
 
-    # Phase 2: Optional cleanup of overlapping arrangement clips on touched tracks
+    # Phase 2: Optional cleanup ONLY for existing clips overlapping an explicit placement interval
     removed_count = 0
     if overwrite:
-        for track_idx, (r_start, r_end) in touched_ranges.items():
+        for track_idx, intervals in touched_intervals.items():
             track = live_song.tracks[track_idx]
             to_delete = [
                 c
                 for c in list(getattr(track, "arrangement_clips", []))
-                if float(c.end_time) > r_start and float(c.start_time) < r_end
+                if any(
+                    float(c.end_time) > (r_start + 1e-4) and float(c.start_time) < (r_end - 1e-4)
+                    for r_start, r_end in intervals
+                )
             ]
             for c in to_delete:
                 track.delete_clip(c)
                 removed_count += 1
 
-    # Phase 3: Stamp session clips onto Arrangement timeline
+    # Phase 3: Stamp session clips onto Arrangement timeline without bleeding past end_beat
     stamped_count = 0
+    trimmed_count = 0
+    warnings = []
     for track, _track_idx, source_clip, start_beat, end_beat in resolved_ops:
         clip_len = max(0.25, float(source_clip.length))
         cursor = start_beat
         while cursor < end_beat - 1e-4:
-            track.duplicate_clip_to_arrangement(source_clip, cursor)
+            remaining = end_beat - cursor
+            was_trimmed, warn_msg = _stamp_clip_fitted(track, source_clip, cursor, remaining)
             stamped_count += 1
+            if was_trimmed:
+                trimmed_count += 1
+            if warn_msg:
+                warnings.append(warn_msg)
             if not repeat_to_fill:
                 break
             cursor += clip_len
 
-    locator_res = None
-    if locators:
-        locator_res = song.handle_set_locators(
-            ctx, {"locators": locators, "clear_existing": bool(params.get("clear_locators", False))}
-        )
-
-    return {
+    base_result = {
         "stamped_clips": stamped_count,
         "removed_clips": removed_count,
-        "locators": locator_res["locators"] if locator_res else [],
+        "trimmed_clips": trimmed_count,
     }
+    if warnings:
+        base_result["warnings"] = warnings
+
+    if locators:
+        locator_res = song.handle_set_locators(
+            ctx,
+            {"locators": locators, "clear_existing": bool(params.get("clear_locators", False))},
+        )
+        if isinstance(locator_res, DeferredResponse):
+            def _wrap_deferred(resolve, reject):
+                locator_res.starter_fn(
+                    lambda loc_data: resolve(
+                        {**base_result, "locators": loc_data.get("locators", [])}
+                    ),
+                    reject,
+                )
+
+            return DeferredResponse(_wrap_deferred)
+        return {**base_result, "locators": locator_res.get("locators", [])}
+
+    return {**base_result, "locators": []}
 
 
 def _resolve_automation_parameter(live_song, track, device_ref, param_name):
     if str(device_ref).lower() == "mixer":
         mixer_dev = track.mixer_device
-        key = str(param_name).lower()
+        key = str(param_name).strip().lower()
         if key in ("volume", "vol"):
             return mixer_dev.volume
         if key in ("pan", "panning"):
             return mixer_dev.panning
         if key.startswith("send:"):
-            s_idx = int(key.split(":", 1)[1])
-            return mixer_dev.sends[s_idx]
+            sends_list = list(getattr(mixer_dev, "sends", []))
+            send_key = str(param_name).split(":", 1)[1].strip()
+            s_idx = mixer._resolve_send_index(live_song, send_key, len(sends_list))
+            return sends_list[s_idx]
         raise CommandError("ERR_INVALID_PARAM", "Unknown mixer automation parameter '%s'." % param_name)
 
     dev, _ = resolve_device(track, device_ref)
@@ -107,6 +186,13 @@ def handle_write_clip_automation(ctx, params):
 
     clip_target = params.get("clip_target") or {"view": "session", "slot_index": 0}
     clip = clips.resolve_clip(live_song, track, clip_target)
+
+    if bool(getattr(clip, "is_arrangement_clip", False)) or str(clip_target.get("view", "session")).lower() == "arrangement":
+        raise CommandError(
+            "ERR_LOM_UNSUPPORTED",
+            "Ableton Live LOM only supports clip automation envelopes on Session clips. "
+            "Write automation on the Session clip before calling batch_arrange().",
+        )
 
     if not callable(getattr(clip, "create_automation_envelope", None)):
         raise CommandError(
@@ -132,7 +218,14 @@ def handle_write_clip_automation(ctx, params):
 
     envelope = clip.automation_envelope(param) if callable(getattr(clip, "automation_envelope", None)) else None
     if envelope is None:
-        envelope = clip.create_automation_envelope(param)
+        try:
+            envelope = clip.create_automation_envelope(param)
+        except RuntimeError as exc:
+            raise CommandError(
+                "ERR_LOM_UNSUPPORTED",
+                "Ableton Live refused to create automation envelope for parameter '%s': %s"
+                % (param.name, exc),
+            ) from None
     if envelope is None:
         raise CommandError(
             "ERR_LOM_UNSUPPORTED",
@@ -142,6 +235,7 @@ def handle_write_clip_automation(ctx, params):
     p_min = float(param.min)
     p_max = float(param.max)
     normalized = bool(params.get("normalized", True))
+    is_quantized = bool(getattr(param, "is_quantized", False))
 
     inserted = 0
     for step in steps:
@@ -149,6 +243,8 @@ def handle_write_clip_automation(ctx, params):
         t_len = max(0.015625, float(step["length"]))
         raw_v = float(step["value"])
         val = (p_min + max(0.0, min(1.0, raw_v)) * (p_max - p_min)) if normalized else max(p_min, min(p_max, raw_v))
+        if is_quantized:
+            val = max(p_min, min(p_max, float(round(val))))
         envelope.insert_step(t_start, t_len, val)
         inserted += 1
 

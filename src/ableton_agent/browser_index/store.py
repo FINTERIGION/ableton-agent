@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -29,19 +31,92 @@ BILINGUAL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "rhodes": ("rhodes", "electric", "tine", "e-piano"),
     "lofi": ("lofi", "lo-fi", "dusty", "vinyl", "tape", "chill", "boom bap"),
     "lo-fi": ("lofi", "lo-fi", "dusty", "vinyl", "tape", "chill", "boom bap"),
+    "超锯齿": ("supersaw", "saw", "unison", "wavetable", "drift", "meld", "polysynth"),
+    "锯齿": ("supersaw", "saw", "unison", "wavetable", "drift", "meld", "polysynth"),
+    "supersaw": ("supersaw", "saw", "unison", "wavetable", "drift", "meld", "polysynth"),
+    "摇摆贝斯": ("wobble", "dubstep", "reese", "wavetable", "operator", "bass"),
+    "wobble": ("wobble", "dubstep", "reese", "wavetable", "operator", "bass"),
+    "里斯": ("reese", "sub", "detuned", "bass", "dnb"),
+    "reese": ("reese", "sub", "detuned", "bass", "dnb"),
+    "琶音": ("arp", "arpeggio", "pluck", "synth", "seq"),
+    "arp": ("arp", "arpeggio", "pluck", "synth", "seq"),
+    "白噪": ("riser", "sweep", "noise", "uplifter", "fx", "transition"),
+    "扫频": ("riser", "sweep", "noise", "uplifter", "fx", "transition"),
+    "riser": ("riser", "sweep", "noise", "uplifter", "fx", "transition"),
+    "多段压缩": ("ott", "multiband dynamics", "multiband"),
+    "ott": ("ott", "multiband dynamics", "multiband"),
+    "人声切片": ("vocal", "vox", "choir", "voice", "chop"),
+    "人声": ("vocal", "vox", "choir", "voice", "chop"),
+    "vocal": ("vocal", "vox", "choir", "voice", "chop"),
+    "chillstep": ("chillstep", "ambient", "ethereal", "pad", "sub", "pluck", "reverb"),
+    "氛围电音": ("chillstep", "ambient", "ethereal", "pad", "sub", "pluck", "reverb"),
+    "dubstep": ("dubstep", "wobble", "growl", "sub", "heavy", "bass"),
+    "future": ("future", "supersaw", "lush", "808", "trap", "pluck"),
+    "未来贝斯": ("future", "supersaw", "lush", "808", "trap", "pluck"),
+    "synthwave": ("synthwave", "retro", "80s", "analog", "707", "polysynth", "brass"),
+    "合成波": ("synthwave", "retro", "80s", "analog", "707", "polysynth", "brass"),
+    "techno": ("techno", "909", "acid", "dark", "rumble", "driving", "meld"),
+    "工业": ("techno", "909", "acid", "dark", "rumble", "driving", "meld"),
+    "ukg": ("garage", "2-step", "ukg", "organ", "rim", "house"),
+    "garage": ("garage", "2-step", "ukg", "organ", "rim", "house"),
+    "2step": ("garage", "2-step", "ukg", "organ", "rim", "house"),
+    "dnb": ("dnb", "drum & bass", "break", "amen", "liquid", "reese", "sub"),
+    "碎拍": ("dnb", "drum & bass", "break", "amen", "liquid", "reese", "sub"),
 }
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_#-]+|[\u4e00-\u9fff]+")
+_HAS_ALNUM_OR_CJK_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
+_ZH_SYNONYM_KEYS: tuple[str, ...] = tuple(
+    sorted(
+        (k for k in BILINGUAL_SYNONYMS if any("\u4e00" <= ch <= "\u9fff" for ch in k)),
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def _split_zh_compound(token: str) -> list[str]:
+    """Segment an unspaced Chinese query into known music synonym terms (longest-match greedy)."""
+    parts: list[str] = []
+    pos = 0
+    n = len(token)
+    unknown_buf: list[str] = []
+    while pos < n:
+        matched = None
+        for key in _ZH_SYNONYM_KEYS:
+            if token.startswith(key, pos):
+                matched = key
+                break
+        if matched is not None:
+            if unknown_buf:
+                parts.append("".join(unknown_buf))
+                unknown_buf.clear()
+            parts.append(matched)
+            pos += len(matched)
+        else:
+            unknown_buf.append(token[pos])
+            pos += 1
+    if unknown_buf:
+        parts.append("".join(unknown_buf))
+    return parts
 
 
 def _expand_query_terms(query: str) -> list[list[str]]:
-    """Return list of token OR-groups for FTS5 query expansion."""
+    """Return list of token OR-groups for FTS5 query expansion (supports unspaced Chinese compounds)."""
     raw_tokens = _TOKEN_RE.findall(query.strip())
     groups: list[list[str]] = []
     for tok in raw_tokens:
+        if not _HAS_ALNUM_OR_CJK_RE.search(tok):
+            continue
         lower = tok.lower()
         if lower in BILINGUAL_SYNONYMS:
             groups.append(list(BILINGUAL_SYNONYMS[lower]))
+        elif any("\u4e00" <= ch <= "\u9fff" for ch in tok):
+            for sub in _split_zh_compound(tok):
+                if sub in BILINGUAL_SYNONYMS:
+                    groups.append(list(BILINGUAL_SYNONYMS[sub]))
+                elif _HAS_ALNUM_OR_CJK_RE.search(sub):
+                    groups.append([sub])
         else:
             groups.append([tok])
     return groups
@@ -60,10 +135,16 @@ class BrowserIndexStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -109,6 +190,10 @@ class BrowserIndexStore:
 
     def _rebuild_fts_locked(self, conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO items_fts(items_fts) VALUES('rebuild')")
+
+    def rebuild_fts(self) -> None:
+        with self._connect() as conn:
+            self._rebuild_fts_locked(conn)
 
     def upsert_items(self, items: list[dict[str, Any]], *, rebuild_fts: bool = True) -> int:
         if not items:
@@ -163,12 +248,21 @@ class BrowserIndexStore:
                 "db_path": str(self.db_path),
             }
 
+    def get_item_by_uri(self, uri: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT uri, name, category, path, depth FROM items WHERE uri = ? LIMIT 1",
+                (str(uri),),
+            ).fetchone()
+            return dict(row) if row else None
+
     def find_exact_device_uri(self, name: str, category: str | None = None) -> str | None:
-        """Find best exact match (preferring shallow native devices over deep presets)."""
+        """Find best exact match (preferring shallow native devices and .adg/.adv presets)."""
         target = name.strip().lower()
         target_adg = f"{target}.adg"
+        target_adv = f"{target}.adv"
         with self._connect() as conn:
-            params: list[Any] = [target, target_adg]
+            params: list[Any] = [target, target_adg, target_adv]
             cat_clause = ""
             if category:
                 cat_clause = " AND category = ?"
@@ -176,7 +270,7 @@ class BrowserIndexStore:
             row = conn.execute(
                 f"""
                 SELECT uri FROM items
-                WHERE (name_lower = ? OR name_lower = ?){cat_clause}
+                WHERE (name_lower = ? OR name_lower = ? OR name_lower = ?){cat_clause}
                 ORDER BY depth ASC, LENGTH(path) ASC
                 LIMIT 1
                 """,
@@ -231,42 +325,60 @@ class BrowserIndexStore:
                 params.append(category)
             params.extend([lower_q, f"{lower_q}%", limit])
 
-            rows = conn.execute(
-                f"""
-                SELECT i.uri, i.name, i.category, i.path, i.depth, bm25(items_fts) AS rank
-                FROM items_fts
-                JOIN items i ON i.id = items_fts.rowid
-                WHERE items_fts MATCH ?{cat_clause}
-                ORDER BY
-                    CASE WHEN i.name_lower = ? THEN 0
-                         WHEN i.name_lower LIKE ? THEN 1
-                         ELSE 2 END ASC,
-                    i.depth ASC,
-                    rank ASC
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
-
-            if not rows and len(groups) > 1:
-                # Relax AND -> OR if combined query had zero hits
-                or_expr = " OR ".join(
-                    _quote_fts_term(t) for grp in groups for t in grp
-                )
-                params_or: list[Any] = [or_expr]
-                if category:
-                    params_or.append(category)
-                params_or.append(limit)
+            try:
                 rows = conn.execute(
                     f"""
                     SELECT i.uri, i.name, i.category, i.path, i.depth, bm25(items_fts) AS rank
                     FROM items_fts
                     JOIN items i ON i.id = items_fts.rowid
                     WHERE items_fts MATCH ?{cat_clause}
-                    ORDER BY rank ASC, i.depth ASC
+                    ORDER BY
+                        CASE WHEN i.name_lower = ? THEN 0
+                             WHEN i.name_lower LIKE ? THEN 1
+                             ELSE 2 END ASC,
+                        i.depth ASC,
+                        rank ASC
                     LIMIT ?
                     """,
-                    params_or,
+                    params,
+                ).fetchall()
+
+                if not rows and len(groups) > 1:
+                    # Relax AND -> OR if combined query had zero hits
+                    or_expr = " OR ".join(
+                        _quote_fts_term(t) for grp in groups for t in grp
+                    )
+                    params_or: list[Any] = [or_expr]
+                    if category:
+                        params_or.append(category)
+                    params_or.append(limit)
+                    rows = conn.execute(
+                        f"""
+                        SELECT i.uri, i.name, i.category, i.path, i.depth, bm25(items_fts) AS rank
+                        FROM items_fts
+                        JOIN items i ON i.id = items_fts.rowid
+                        WHERE items_fts MATCH ?{cat_clause}
+                        ORDER BY rank ASC, i.depth ASC
+                        LIMIT ?
+                        """,
+                        params_or,
+                    ).fetchall()
+            except sqlite3.OperationalError:
+                like_params: list[Any] = [f"%{lower_q}%", f"%{lower_q}%"]
+                like_cat = ""
+                if category:
+                    like_cat = " AND category = ?"
+                    like_params.append(category)
+                like_params.append(limit)
+                rows = conn.execute(
+                    f"""
+                    SELECT uri, name, category, path, depth
+                    FROM items
+                    WHERE (name_lower LIKE ? OR LOWER(path) LIKE ?){like_cat}
+                    ORDER BY depth ASC, LENGTH(name) ASC
+                    LIMIT ?
+                    """,
+                    like_params,
                 ).fetchall()
 
             return [

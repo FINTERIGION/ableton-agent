@@ -25,15 +25,17 @@ def create_mcp_server(
     client: AbletonClient | None = None,
     store: BrowserIndexStore | None = None,
 ) -> tuple[MCPServer, ServiceContext]:
-    """Build and wire the MCPServer with all 24 DAW tools and 6 Producer prompts."""
+    """Build and wire the MCPServer with all 31 DAW tools and 6 Producer prompts."""
     ctx = ServiceContext.create(config=config, client=client, store=store)
     mcp = MCPServer(
         name="ableton-producer-daw",
         instructions=(
-            "Ableton Live 12.1+ AI Music Producer MCP Server. "
-            "Always call get_project_overview() first, call get_drum_pads() before writing drum MIDI, "
-            "prefer apply_semantic_chain() for mixing/mastering, and audition each stage with play_section() "
-            "or listen_and_analyze()."
+            "Ableton Live 12.1+ AI Music Producer MCP Server (v0.2, 10 electronic/modern genres, 31 tools). "
+            "Always call get_project_overview() first, use get_device_params() to inspect synth/FX parameters "
+            "beyond the 16-param preview, call get_drum_pads() (or use generate_pattern_clip) before writing "
+            "drum MIDI, prefer apply_semantic_chain() ('channel_strip', 'pump_duck' with active_slots/bypass_slots, "
+            "'ott_polish', 'master_chain') for mixing/mastering, and audition each stage with "
+            "play_section() or listen_and_analyze()."
         ),
     )
 

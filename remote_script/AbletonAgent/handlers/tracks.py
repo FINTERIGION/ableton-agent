@@ -1,6 +1,6 @@
 """Track inspection, creation, deletion, and routing handlers."""
 
-from . import devices
+from . import browser, devices
 from .common import CommandError, resolve_track, safe_str_for_value, track_kind_str
 
 
@@ -95,6 +95,7 @@ def handle_get_track_detail(ctx, params):
         "name": track.name,
         "color_index": getattr(track, "color_index", None),
         "volume_db": vol_db,
+        "volume_raw": round(float(vol_param.value), 5),
         "pan": round(float(mixer_dev.panning.value), 3),
         "mute": bool(getattr(track, "mute", False)) if kind != "master" else False,
         "solo": bool(getattr(track, "solo", False)) if kind != "master" else False,
@@ -112,6 +113,12 @@ def handle_create_track(ctx, params):
     live_song = ctx.get_song()
     track_type = str(params.get("track_type", "midi")).lower()
     index = int(params.get("index", -1))
+
+    device_uri = params.get("device_uri")
+    category_hint = params.get("category_hint")
+    if device_uri:
+        # Validate URI before mutating Live tracks so unresolved URIs never leave orphan tracks
+        browser.find_browser_item_by_uri(ctx, str(device_uri), category_hint=category_hint)
 
     if track_type == "midi":
         new_track = live_song.create_midi_track(index)
@@ -137,13 +144,12 @@ def handle_create_track(ctx, params):
         new_track.color_index = int(params["color_index"])
 
     loaded_devices = []
-    device_uri = params.get("device_uri")
     if device_uri:
         track_ref = ("return:%d" % resolved_index) if kind == "return" else resolved_index
-        load_res = devices.handle_load_device(
-            ctx,
-            {"track_ref": track_ref, "uri": device_uri},
-        )
+        load_payload = {"track_ref": track_ref, "uri": device_uri}
+        if category_hint:
+            load_payload["category_hint"] = category_hint
+        load_res = devices.handle_load_device(ctx, load_payload)
         loaded_devices = load_res.get("added_devices", [])
 
     return {
@@ -169,6 +175,30 @@ def handle_delete_track(ctx, params):
         live_song.delete_track(idx)
 
     return {"deleted": True, "kind": kind, "index": idx, "name": name}
+
+
+def handle_rename_track(ctx, params):
+    live_song = ctx.get_song()
+    track, kind, idx = resolve_track(live_song, params.get("track_ref"))
+    if kind == "master":
+        raise CommandError("ERR_INVALID_PARAM", "Master track cannot be renamed.")
+
+    new_name = str(params.get("name") or "").strip()
+    if not new_name:
+        raise CommandError("ERR_INVALID_PARAM", "name must be a non-empty string.")
+
+    old_name = track.name
+    track.name = new_name
+    if params.get("color_index") is not None and hasattr(track, "color_index"):
+        track.color_index = int(params["color_index"])
+
+    return {
+        "kind": kind,
+        "index": idx,
+        "old_name": old_name,
+        "name": track.name,
+        "color_index": getattr(track, "color_index", None),
+    }
 
 
 def handle_set_track_routing(ctx, params):

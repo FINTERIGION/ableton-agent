@@ -64,11 +64,13 @@ def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         track_ref: int | str,
         uri_or_query: str,
         category: str | None = None,
-        position: str = "end",
+        position: int | str = "end",
         rename_to: str | None = None,
     ) -> str:
         """Load an instrument, drum kit, audio/MIDI effect, or .adg Rack onto a regular, return, or master track.
-        Returns the actual added device names, indices, and key parameters.
+        position supports 'end' (default), 'start', an integer chain index (e.g. 2 or '2'),
+        'before:<device_ref>' (e.g. 'before:[AI:OTT] OTT'), or 'after:<device_ref>'.
+        Returns added device info, updated device chain, and hints if preset defaults are unusual (e.g. quiet volume or built-in arp).
         """
 
         def _op():
@@ -82,7 +84,80 @@ def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 payload["category_hint"] = cat_hint
             if rename_to:
                 payload["rename_to"] = rename_to
-            return ctx.client.send_command("load_device", payload, timeout_sec=20.0)
+            return ctx.load_device_with_warmup(payload, timeout_sec=20.0)
+
+        return run_tool(_op)
+
+    @mcp.tool()
+    def get_device_params(
+        track_ref: int | str,
+        device_ref: int | str,
+        query: str | None = None,
+        offset: int = 0,
+        limit: int = 64,
+        only_enabled: bool = False,
+    ) -> str:
+        """Inspect ALL parameters of a device (beyond get_track_detail's 16-param preview), with keyword filtering and pagination.
+        Supports multi-token case-insensitive query (e.g. 'flt freq', 'osc 1', 'attack') and returns each parameter's
+        exact index, raw value/min/max, normalized_value (0..1), physical display string, is_enabled, automation_state,
+        and discrete value_items for quantized parameters.
+        """
+
+        def _op():
+            payload: dict = {
+                "track_ref": track_ref,
+                "device_ref": device_ref,
+                "offset": offset,
+                "limit": limit,
+                "only_enabled": only_enabled,
+            }
+            if query:
+                payload["query"] = query
+            return ctx.client.send_command("get_device_params", payload, timeout_sec=10.0)
+
+        return run_tool(_op)
+
+    @mcp.tool()
+    def delete_device(
+        track_ref: int | str,
+        device_ref: int | str,
+        expected_revision: int | None = None,
+    ) -> str:
+        """Remove a single device by index or name from a regular, return, or master track in one atomic Undo step.
+        Returns the remaining device chain with updated indices.
+        """
+
+        def _op():
+            payload: dict = {"track_ref": track_ref, "device_ref": device_ref}
+            if expected_revision is not None:
+                payload["expected_revision"] = expected_revision
+            return ctx.client.send_command("delete_device", payload, timeout_sec=10.0)
+
+        return run_tool(_op)
+
+    @mcp.tool()
+    def move_device(
+        track_ref: int | str,
+        device_ref: int | str,
+        target_position: int | str,
+        target_track_ref: int | str | None = None,
+        expected_revision: int | None = None,
+    ) -> str:
+        """Reorder a device within a track or move it to another track (Live 12+).
+        target_position accepts 'start', 'end', an integer index, 'before:<device_ref>', or 'after:<device_ref>'.
+        """
+
+        def _op():
+            payload: dict = {
+                "track_ref": track_ref,
+                "device_ref": device_ref,
+                "target_position": target_position,
+            }
+            if target_track_ref is not None:
+                payload["target_track_ref"] = target_track_ref
+            if expected_revision is not None:
+                payload["expected_revision"] = expected_revision
+            return ctx.client.send_command("move_device", payload, timeout_sec=10.0)
 
         return run_tool(_op)
 

@@ -42,8 +42,44 @@ def _iter_root_items(browser, categories):
     return roots
 
 
+MAX_SCAN_SESSIONS = 8
+SCAN_SESSION_TTL_SEC = 120.0
+
+
+def _prune_scan_sessions(ctx):
+    sessions = getattr(ctx, "browser_scan_sessions", None)
+    if not sessions:
+        return
+    now = time.monotonic()
+    expired = [
+        sid
+        for sid, data in list(sessions.items())
+        if (now - float(data.get("last_used", now))) > SCAN_SESSION_TTL_SEC
+    ]
+    for sid in expired:
+        sessions.pop(sid, None)
+    while len(sessions) > MAX_SCAN_SESSIONS:
+        oldest = min(sessions.items(), key=lambda kv: float(kv[1].get("last_used", 0.0)))[0]
+        sessions.pop(oldest, None)
+
+
+def handle_close_browser_scan(ctx, params):
+    """Explicitly release an in-progress browser scan session to prevent memory retention."""
+    scan_id = params.get("scan_id")
+    sessions = getattr(ctx, "browser_scan_sessions", None)
+    if not sessions:
+        return {"closed": False}
+    if scan_id:
+        removed = sessions.pop(str(scan_id), None) is not None
+        return {"closed": removed, "scan_id": str(scan_id)}
+    count = len(sessions)
+    sessions.clear()
+    return {"closed": count > 0, "cleared_count": count}
+
+
 def handle_scan_browser_chunk(ctx, params):
     """Advance a stateful browser scan within a strict main-thread time budget (<= 8ms)."""
+    _prune_scan_sessions(ctx)
     browser = ctx.get_application().browser
     scan_id = params.get("scan_id")
     max_items = max(1, min(1000, int(params.get("max_items", 250))))
@@ -70,9 +106,11 @@ def handle_scan_browser_chunk(ctx, params):
             "stack": stack,
             "seen_uris": set(),
             "scanned_count": 0,
+            "last_used": time.monotonic(),
         }
 
     session = ctx.browser_scan_sessions[scan_id]
+    session["last_used"] = time.monotonic()
     stack = session["stack"]
     seen_uris = session["seen_uris"]
     items = []
@@ -86,6 +124,7 @@ def handle_scan_browser_chunk(ctx, params):
             uri = str(getattr(node, "uri", "") or "")
             is_loadable = bool(getattr(node, "is_loadable", False))
             is_folder = bool(getattr(node, "is_folder", False))
+            is_device = bool(getattr(node, "is_device", False))
         except Exception:
             continue
 
@@ -105,7 +144,9 @@ def handle_scan_browser_chunk(ctx, params):
             )
             session["scanned_count"] += 1
 
-        if is_folder and depth < max_depth:
+        # In Live 12, native devices (e.g. Multiband Dynamics) expose .adv presets (like OTT.adv)
+        # under .children even though is_folder=False; descend whenever is_folder or is_device.
+        if (is_folder or is_device) and depth < max_depth:
             children = _safe_children(node)
             for child in reversed(children):
                 stack.append((cat, child, cur_path, depth + 1))
@@ -141,11 +182,11 @@ def find_browser_item_by_uri(ctx, target_uri, category_hint=None):
         if cat not in ordered_cats:
             ordered_cats.append(cat)
 
-    # Bounded BFS/DFS fallback (capped at 15,000 nodes to stay responsive)
+    # Bounded DFS fallback pushing root children directly (Live 12 category roots have is_folder=False)
     visited = 0
     for _cat, root in _iter_root_items(browser, ordered_cats):
-        stack = [(root, 0)]
-        while stack and visited < 15000:
+        stack = [(child, 1) for child in reversed(_safe_children(root))]
+        while stack and visited < 40000:
             node, depth = stack.pop()
             visited += 1
             try:
@@ -154,8 +195,10 @@ def find_browser_item_by_uri(ctx, target_uri, category_hint=None):
                     ctx.browser_uri_cache[str(uri)] = node
                     if str(uri) == target_uri:
                         return node
-                if getattr(node, "is_folder", False) and depth < 7:
-                    for child in _safe_children(node):
+                if (
+                    getattr(node, "is_folder", False) or getattr(node, "is_device", False)
+                ) and depth < 7:
+                    for child in reversed(_safe_children(node)):
                         stack.append((child, depth + 1))
             except Exception:
                 continue

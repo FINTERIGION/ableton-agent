@@ -30,19 +30,26 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         """
 
         def _op():
-            if action.lower() == "stop":
+            act = action.strip().lower()
+            if act not in ("play", "stop", "prepare"):
+                raise ValueError(f"Unsupported action {action!r}. Choose 'play', 'stop', or 'prepare'.")
+            if act == "stop":
                 return ctx.client.send_command(
                     "play_section", {"action": "stop", "stop_clips": True}, timeout_sec=10.0
                 )
 
+            mode_norm = mode.strip().lower()
+            if mode_norm not in ("arrangement", "session"):
+                raise ValueError(f"Unsupported mode {mode!r}. Choose 'arrangement' or 'session'.")
+
             song_info = ctx.ensure_song_cache()
             payload: dict[str, Any] = {
-                "action": "play",
-                "mode": mode,
+                "action": act,
+                "mode": mode_norm,
                 "loop": loop,
                 "stop_first": stop_first,
             }
-            if mode.lower() == "session":
+            if mode_norm == "session":
                 if scene_index is not None:
                     payload["scene_index"] = scene_index
                 if clip_slots:
@@ -71,25 +78,34 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         Loopback audio (zero virtual audio cable required), stops playback, and returns compact acoustic mix
         diagnostics: Integrated LUFS, 4x True Peak (dBTP), 5-band energy profile, Crest Factor, Stereo
         Correlation, silence/clipping alerts, and actionable genre-specific mixing suggestions.
+        Supported genres: 'lofi_hiphop', 'ambient', 'chillstep', 'deep_house', 'synthwave',
+        'melodic_techno', 'uk_garage', 'liquid_dnb', 'future_bass', 'dubstep', 'general' (plus aliases).
         Optionally pass solo_tracks=['Drums', 'Bass'] to temporarily solo and diagnose an isolated stem group
         (original solo states are always restored afterward).
         """
 
         def _op():
+            mode_norm = mode.strip().lower()
+            if mode_norm not in ("arrangement", "session"):
+                raise ValueError(f"Unsupported mode {mode!r}. Choose 'arrangement' or 'session'.")
+            if bars <= 0.0 or bars > 32.0:
+                raise ValueError(f"bars must be between 0 (exclusive) and 32.0, got {bars}.")
+
             overview = ctx.client.send_command("get_project_overview", {}, timeout_sec=10.0)
             ctx.refresh_song_cache_from_overview(overview)
             song_info = ctx.song_cache
             beats = bars_to_beats(bars, song_info.sig_num, song_info.sig_den)
             bpm = max(30.0, song_info.tempo)
-            duration_sec = (beats * 60.0 / bpm) + 0.45
+            duration_sec = (beats * 60.0 / bpm) + 0.15
 
+            is_arr = mode_norm != "session"
             play_payload: dict[str, Any] = {
                 "action": "play",
-                "mode": mode,
+                "mode": mode_norm,
                 "loop": False,
                 "stop_first": True,
             }
-            if mode.lower() == "session":
+            if not is_arr:
                 if scene_index is not None:
                     play_payload["scene_index"] = scene_index
             else:
@@ -97,29 +113,94 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 play_payload["start_beat"] = start_beat
                 play_payload["end_beat"] = start_beat + beats
 
-            ts = time.strftime("%Y%m%d_%H%M%S")
-            wav_path = ctx.config.captures_dir / f"capture_{ts}.wav"
+            now_s = time.time()
+            ts = time.strftime("%Y%m%d_%H%M%S", time.localtime(now_s))
+            ms = int((now_s % 1.0) * 1000)
+            wav_path = ctx.config.captures_dir / f"capture_{ts}_{ms:03d}.wav"
 
-            # Optional isolated stem diagnosis: snapshot solo state, solo requested tracks, always restore
+            # Optional isolated stem diagnosis: validate targets, snapshot regular + return solo states, always restore
             saved_solos: list[dict[str, Any]] = []
             if solo_tracks:
-                target_refs_lower = {str(r).strip().lower() for r in solo_tracks}
+                regular_tracks = list(overview.get("tracks") or [])
+                return_tracks = list(overview.get("return_tracks") or [])
+                matched_regular: set[int] = set()
+                matched_return: set[int] = set()
+
+                for raw_ref in solo_tracks:
+                    ref_s = str(raw_ref).strip()
+                    ref_low = ref_s.lower()
+                    found = False
+                    if ref_low.startswith("return:"):
+                        key = ref_s.split(":", 1)[1].strip()
+                        for rt in return_tracks:
+                            r_idx = int(rt["index"])
+                            letter = chr(ord("A") + r_idx).lower() if r_idx < 26 else ""
+                            if (
+                                (key.isdigit() and int(key) == r_idx)
+                                or (letter and key.lower() == letter)
+                                or str(rt["name"]).lower() == key.lower()
+                            ):
+                                matched_return.add(r_idx)
+                                found = True
+                                break
+                    else:
+                        tr_key = ref_s.split(":", 1)[1].strip() if ref_low.startswith("track:") else ref_s
+                        for tr in regular_tracks:
+                            t_idx = int(tr["index"])
+                            if (tr_key.isdigit() and int(tr_key) == t_idx) or str(tr["name"]).lower() == tr_key.lower():
+                                matched_regular.add(t_idx)
+                                found = True
+                                break
+                        if not found:
+                            for rt in return_tracks:
+                                r_idx = int(rt["index"])
+                                if str(rt["name"]).lower() == ref_low:
+                                    matched_return.add(r_idx)
+                                    found = True
+                                    break
+                    if not found:
+                        raise ValueError(
+                            f"solo_tracks target {raw_ref!r} not found in project tracks or return tracks."
+                        )
+
                 solo_updates: list[dict[str, Any]] = []
-                for tr in overview.get("tracks") or []:
+                for tr in regular_tracks:
                     t_idx = int(tr["index"])
-                    t_name = str(tr["name"])
                     prev_solo = bool(tr.get("solo", False))
                     saved_solos.append({"track_ref": t_idx, "solo": prev_solo})
-                    should_solo = (str(t_idx) in target_refs_lower) or (t_name.lower() in target_refs_lower)
+                    should_solo = t_idx in matched_regular
                     if should_solo != prev_solo:
                         solo_updates.append({"track_ref": t_idx, "solo": should_solo})
+                for rt in return_tracks:
+                    r_idx = int(rt["index"])
+                    r_ref = f"return:{r_idx}"
+                    prev_solo = bool(rt.get("solo", False))
+                    saved_solos.append({"track_ref": r_ref, "solo": prev_solo})
+                    should_solo = r_idx in matched_return
+                    if should_solo != prev_solo:
+                        solo_updates.append({"track_ref": r_ref, "solo": should_solo})
                 if solo_updates:
                     ctx.client.send_command("set_mixer", {"updates": solo_updates}, timeout_sec=10.0)
 
-            def _trigger_live():
-                ctx.client.send_command("play_section", play_payload, timeout_sec=10.0)
+            playback_state: dict[str, Any] = {}
 
             try:
+                # For Arrangement captures, stop clips, clear back_to_arranger, and lock playhead
+                # at exact start_bar BEFORE opening the WASAPI loopback stream.
+                if is_arr:
+                    prep_res = ctx.client.send_command(
+                        "play_section",
+                        {**play_payload, "action": "prepare"},
+                        timeout_sec=10.0,
+                    )
+                    if prep_res.get("action") == "prepare":
+                        play_payload["prepared"] = True
+                        play_payload["stop_first"] = False
+
+                def _trigger_live():
+                    res = ctx.client.send_command("play_section", play_payload, timeout_sec=10.0)
+                    playback_state.update(res)
+
                 capture_meta = record_loopback_wav(
                     duration_sec=duration_sec,
                     output_path=wav_path,
@@ -149,6 +230,8 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 "capture": capture_meta,
                 "analysis": analysis,
             }
+            if playback_state:
+                result["playback"] = playback_state
             if solo_tracks:
                 result["solo_tracks"] = list(solo_tracks)
             return result

@@ -39,6 +39,9 @@ def handle_get_script_info(ctx, params):
             "time_sliced_browser_scan": True,
             "exact_volume_db_lut": True,
             "return_and_master_devices": True,
+            "synced_arrangement_transport": True,
+            "device_reorder_and_delete": True,
+            "clip_duplication_and_partial_edit": True,
         },
     }
 

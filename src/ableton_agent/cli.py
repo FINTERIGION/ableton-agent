@@ -11,11 +11,13 @@ from pathlib import Path
 
 from ableton_agent import PLUGIN_NAME, SCRIPT_NAME, __version__
 from ableton_agent.audio.capture import AudioCaptureError, list_loopback_devices
+from ableton_agent.browser_index.store import BrowserIndexStore
 from ableton_agent.client import AbletonClient
 from ableton_agent.config import load_config
 from ableton_agent.installer.ableton_paths import resolve_ableton_environment
 from ableton_agent.installer.hosts import (
     antigravity_global_plugin_dir,
+    check_antigravity_plugin_sync,
     install_antigravity_plugin,
     remove_antigravity_plugin,
     render_multi_host_configs,
@@ -23,6 +25,7 @@ from ableton_agent.installer.hosts import (
 from ableton_agent.installer.remote_script import (
     check_remote_script_sync,
     deploy_remote_script,
+    read_source_script_version,
     remove_remote_script,
 )
 from ableton_agent.protocol import AbletonError
@@ -59,6 +62,12 @@ def _cmd_install(args: argparse.Namespace) -> int:
 
 
 def _cmd_uninstall(args: argparse.Namespace) -> int:
+    if not (args.all or args.live_only or args.antigravity):
+        print(
+            "[ERR] Specify what to uninstall: --live-only, --antigravity, or --all.",
+            file=sys.stderr,
+        )
+        return 2
     env = resolve_ableton_environment(
         explicit_user_library=Path(args.user_library) if args.user_library else None
     )
@@ -105,15 +114,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         all_ok = False
     print(f"[2/5] Remote Script         : [{status}] {sync_msg}")
 
-    # 3. Live TCP handshake
+    # 3. Live TCP handshake & running script version check
+    expected_script_ver = read_source_script_version()
     client = AbletonClient(cfg)
     try:
         info = client.handshake()
-        print(
-            f"[3/5] Live TCP ({cfg.host}:{cfg.port}) : [OK] Connected! "
-            f"Live {info.get('live_version')}, framework={info.get('framework')}, "
-            f"rev={info.get('state_revision')}"
-        )
+        running_ver = info.get("script_version")
+        ver_note = f", script={running_ver}" if running_ver else ""
+        if expected_script_ver and running_ver and str(running_ver) != expected_script_ver:
+            all_ok = False
+            print(
+                f"[3/5] Live TCP ({cfg.host}:{cfg.port}) : [WARN] Connected (Live {info.get('live_version')}, "
+                f"running script={running_ver} != source={expected_script_ver}). Restart Ableton Live to load updated script."
+            )
+        else:
+            print(
+                f"[3/5] Live TCP ({cfg.host}:{cfg.port}) : [OK] Connected! "
+                f"Live {info.get('live_version')}, framework={info.get('framework')}{ver_note}, "
+                f"rev={info.get('state_revision')}"
+            )
     except AbletonError as exc:
         all_ok = False
         print(f"[3/5] Live TCP ({cfg.host}:{cfg.port}) : [FAIL] {exc.message}")
@@ -139,16 +158,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         all_ok = False
         print(f"[4/5] WASAPI Loopback       : [FAIL] {exc}")
 
-    # 5. Antigravity plugin status
+    # 5. Antigravity plugin status & sync verification
     agy_dir = antigravity_global_plugin_dir()
     if (agy_dir / "plugin.json").is_file():
-        print(f"[5/5] Antigravity Plugin    : [OK] Installed at {agy_dir}")
+        p_synced, p_msg = check_antigravity_plugin_sync(agy_dir)
+        if p_synced:
+            print(f"[5/5] Antigravity Plugin    : [OK] {p_msg}")
+        else:
+            all_ok = False
+            print(f"[5/5] Antigravity Plugin    : [WARN] {p_msg}")
     else:
         print("[5/5] Antigravity Plugin    : [INFO] Not globally installed (run `ableton-agent install --antigravity` or use workspace .agents/plugins.json)")
 
     if env.log_txt_path:
         print(f"\nLive Log.txt path           : {env.log_txt_path}")
     print(f"Persistent data dir         : {cfg.data_dir}")
+    idx_path = cfg.browser_index_path
+    if idx_path.is_file():
+        idx_total = BrowserIndexStore(idx_path).stats()["total_items"]
+        print(f"Browser index path          : {idx_path} ({idx_total} items)")
+    else:
+        print(f"Browser index path          : {idx_path} (0 items, not synced yet)")
 
     return 0 if all_ok else 1
 

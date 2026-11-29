@@ -18,11 +18,18 @@ def encode_frame(payload):
     return HEADER_STRUCT.pack(len(body)) + body
 
 
-def recv_exact(sock, n):
+def recv_exact(sock, n, allow_idle_timeout=False):
     chunks = []
     remaining = n
     while remaining > 0:
-        chunk = sock.recv(remaining)
+        try:
+            chunk = sock.recv(remaining)
+        except TimeoutError as exc:
+            if allow_idle_timeout and remaining == n:
+                raise
+            raise FramingError(
+                "Timed out mid-frame after reading %d/%d bytes" % (n - remaining, n)
+            ) from exc
         if not chunk:
             raise EOFError("Peer closed TCP connection")
         chunks.append(chunk)
@@ -31,12 +38,15 @@ def recv_exact(sock, n):
 
 
 def recv_frame(sock):
-    header = recv_exact(sock, HEADER_STRUCT.size)
+    header = recv_exact(sock, HEADER_STRUCT.size, allow_idle_timeout=True)
     (length,) = HEADER_STRUCT.unpack(header)
     if length == 0 or length > MAX_FRAME_BYTES:
         raise FramingError("Invalid incoming frame length: %d" % length)
-    body = recv_exact(sock, length)
-    data = json.loads(body.decode("utf-8"))
+    body = recv_exact(sock, length, allow_idle_timeout=False)
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise FramingError("Malformed JSON frame payload: %s" % exc) from exc
     if not isinstance(data, dict):
         raise FramingError("Expected JSON object in frame")
     return data

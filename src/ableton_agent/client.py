@@ -27,6 +27,7 @@ READ_ONLY_COMMANDS = frozenset(
         "get_project_overview",
         "get_track_detail",
         "get_drum_pads",
+        "get_device_params",
         "inspect_device",
         "read_clip_notes",
         "scan_browser_chunk",
@@ -89,12 +90,14 @@ class AbletonClient:
         priority: str,
     ) -> dict[str, Any]:
         req_id = f"req_{next(self._id_counter)}"
+        # Give Remote Script slightly shorter queue timeout so structured ERR_TIMEOUT returns before socket timeout
+        server_timeout = max(0.05, timeout_sec - min(0.5, timeout_sec * 0.1))
         request = {
             "id": req_id,
             "protocol_version": PROTOCOL_VERSION,
             "command": command,
             "params": params,
-            "timeout_sec": timeout_sec,
+            "timeout_sec": server_timeout,
             "priority": priority,
         }
         sock = self._connect_locked(timeout_sec)
@@ -139,6 +142,9 @@ class AbletonClient:
             had_existing_socket = self._sock is not None
             try:
                 return self._exchange_locked(command, payload, effective_timeout, priority)
+            except AbletonProtocolError:
+                self.close()
+                raise
             except (AbletonConnectionError, AbletonTimeoutError) as exc:
                 self.close()
                 # Retry once ONLY if the previous pooled socket had gone stale and either

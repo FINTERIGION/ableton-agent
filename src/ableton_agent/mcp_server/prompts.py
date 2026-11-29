@@ -14,7 +14,7 @@ def register_producer_prompts(mcp: MCPServer) -> None:
             f"(mood: {mood}). Follow Step 1 of the 6-Step Producer SOP:\n"
             "1. Call `get_project_overview()` to inspect the current Live set.\n"
             "2. Check if the browser index is populated via `search_browser('EQ Eight')`; if empty, run `sync_browser_index()`.\n"
-            "3. Propose BPM, key/scale, target duration, and a clear section map (Intro/Verse/Hook/Outro) for my approval.\n"
+            "3. Propose BPM, key/scale, target duration, and a clear section map (Intro/Verse/Hook or Build-Up/Drop/Outro) for my approval.\n"
             "4. Once I agree (or immediately if I gave concrete specs), apply `set_song_settings()` and wait for my go-ahead before Step 2."
         )
 
@@ -23,10 +23,11 @@ def register_producer_prompts(mcp: MCPServer) -> None:
         """Step 2: Build the core 8-bar Session Loop (Drums, Bass, Chords, Motif) and play for feedback."""
         return (
             f"Proceed to Step 2: build a tight {bars}-bar core Session Loop (Slot 0) with ONLY 4 foundational tracks:\n"
-            "- Drums (load a Drum Rack, ALWAYS call `get_drum_pads` before writing drum MIDI, apply appropriate humanize preset such as `lofi_dilla`)\n"
-            "- Bass (warm sub/bass following chord roots with rhythmic pocket)\n"
-            "- Chords (lush extended voicings locked to song scale with `scale_lock='snap'` and strum/humanize)\n"
-            "- Motif / Top Melody (memorable sparse hook with breathing room)\n"
+            "- Drums (load a Drum Rack, call `get_drum_pads` or use `generate_pattern_clip` such as "
+            "`halftime_drums`, `four_on_floor_drums`, `ukg_2step_drums`, `dnb_break_drums` with a genre-fitting `humanize` preset)\n"
+            "- Bass (warm sub/Reese/octave bass following chord roots with rhythmic pocket)\n"
+            "- Chords (lush extended voicings or `supersaw_chords` locked to song scale with `scale_lock='snap'` and humanize)\n"
+            "- Motif / Top Melody / Arp (memorable sparse hook or `arpeggio` with breathing room)\n"
             "When finished, call `play_section(mode='session')` and STOP to ask how the groove and vibe feel."
         )
 
@@ -36,7 +37,9 @@ def register_producer_prompts(mcp: MCPServer) -> None:
         return (
             "Proceed to Step 3: Texture & Sound Design Upgrade.\n"
             "1. Use `search_browser` to find high-character Live 12 Suite instruments/presets/packs fitting our genre.\n"
-            "2. Replace or layer placeholders via `load_device`, re-verify Drum Rack pads with `get_drum_pads` if kits change, and dial key synth/effect parameters with `set_device_params`.\n"
+            "2. Replace or layer placeholders via `load_device(..., position=...)` (and `move_device`/`delete_device` to tune chain order), "
+            "re-verify Drum Rack pads with `get_drum_pads` if kits change, inspect deep synth parameters with `get_device_params(query=...)` before calling `set_device_params`, "
+            "and add rhythmic `wobble` or `filter_sweep` automation via `write_clip_automation(template=...)` where appropriate.\n"
             "3. Call `play_section(mode='session')` and ask for my listening feedback before full arrangement."
         )
 
@@ -45,7 +48,9 @@ def register_producer_prompts(mcp: MCPServer) -> None:
         """Step 4: Create variation clips, transition automation, and stamp the full Arrangement."""
         return (
             "Proceed to Step 4: Full Song Arrangement & Transitions.\n"
-            "1. Create Session clip variations (Slot 1/2: stripped intro, verse groove, full hook, breakdown) plus transition sweeps via `write_clip_automation`.\n"
+            "1. Create Session clip variations (Slot 1/2/3: stripped intro, verse groove, full hook, breakdown/build-up with "
+            "`buildup_snare_roll` / `riser`, `duplicate_clip` for layered tracks, and `edit_clip_notes` for surgical pre-drop trims/transposes) "
+            "plus transition sweeps via `write_clip_automation(template='riser_sweep' | 'filter_sweep')`.\n"
             "2. Call `batch_arrange` to stamp the full timeline and create section locators in one atomic Undo step.\n"
             "3. Call `play_section(mode='arrangement', start_bar=1)` (or audition key transition bars) and wait for my structural feedback."
         )
@@ -56,8 +61,8 @@ def register_producer_prompts(mcp: MCPServer) -> None:
         return (
             f"Proceed to Step 5: Mixing & Acoustic Self-Check (genre='{genre}').\n"
             "1. Apply `apply_semantic_chain(..., chain_type='channel_strip', ...)` to clean low-mids (`low_cut_hz` on non-bass tracks), add warmth/punch, and manage stereo width.\n"
-            "2. Apply `pump_duck` on pads/chords if rhythmic breathing is needed, and balance track volumes/pans via `set_mixer`.\n"
-            "3. Run `listen_and_analyze(mode='arrangement', ...)` on the busiest Hook section.\n"
+            "2. Apply `ott_polish` on modern leads/supersaws/basses where crisp density is needed, and `pump_duck` (`rate='1/4'` or `'1/2'` for half-time; pass `active_slots`/`bypass_slots` on multi-clip tracks so Build-Up/Intro slots stay clean) on chords/pads.\n"
+            "3. Refine track volumes/pans via `set_mixer`, then run `listen_and_analyze(mode='arrangement', genre=...)` on the busiest Hook/Drop section.\n"
             "4. Inspect LUFS, True Peak, 5-band energy, and phase warnings; iterate fixes and re-run `listen_and_analyze` until clean, then play for my ears."
         )
 
@@ -67,6 +72,6 @@ def register_producer_prompts(mcp: MCPServer) -> None:
         return (
             f"Proceed to Step 6: Mastering & Release Export Checklist (genre='{genre}').\n"
             "1. Apply `apply_semantic_chain('master', 'master_chain', {'glue': ..., 'air': ..., 'loudness': ..., 'ceiling_db': -1.0})`.\n"
-            "2. Run `listen_and_analyze` on the loudest section to verify `true_peak_dbtp <= -1.0`, target LUFS, healthy crest factor, and zero phase/silence warnings.\n"
+            "2. Run `listen_and_analyze(genre=...)` on the loudest section to verify `true_peak_dbtp <= -1.0`, target LUFS, healthy crest factor, and zero phase/silence warnings.\n"
             "3. Present the final acoustic report and give me a clear step-by-step Ableton Live `File -> Export Audio/Video` (24-bit / 44.1 kHz WAV, Rendered Track = Master, Dither = Triangular) checklist."
         )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -45,6 +46,19 @@ def _dir_digest(directory: Path) -> dict[str, str]:
     return digests
 
 
+_SCRIPT_VERSION_RE = re.compile(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']')
+
+
+def read_source_script_version() -> str | None:
+    """Read SCRIPT_VERSION from the bundled Remote Script __init__.py."""
+    try:
+        init_file = locate_remote_script_source() / "__init__.py"
+        match = _SCRIPT_VERSION_RE.search(init_file.read_text(encoding="utf-8"))
+        return match.group(1) if match else None
+    except Exception:
+        return None
+
+
 def check_remote_script_sync(target_dir: Path) -> tuple[bool, str]:
     """Verify whether the deployed Remote Script matches the bundled source."""
     source_dir = locate_remote_script_source()
@@ -55,8 +69,9 @@ def check_remote_script_sync(target_dir: Path) -> tuple[bool, str]:
     if src_map == dst_map:
         return True, f"Up to date ({len(src_map)} Python modules matched)"
     missing = set(src_map) - set(dst_map)
+    extra = set(dst_map) - set(src_map)
     diff = [k for k in src_map if k in dst_map and src_map[k] != dst_map[k]]
-    return False, f"Out of sync (missing={len(missing)}, modified={len(diff)})"
+    return False, f"Out of sync (missing={len(missing)}, modified={len(diff)}, extra={len(extra)})"
 
 
 def deploy_remote_script(
@@ -76,7 +91,12 @@ def deploy_remote_script(
             ts = time.strftime("%Y%m%d_%H%M%S")
             backups_root = remote_scripts_dir.parent / ".ableton-agent-backups"
             backups_root.mkdir(parents=True, exist_ok=True)
-            backup_dir = backups_root / f"{SCRIPT_NAME}.bak.{ts}"
+            candidate = backups_root / f"{SCRIPT_NAME}.bak.{ts}"
+            suffix = 1
+            while candidate.exists():
+                candidate = backups_root / f"{SCRIPT_NAME}.bak.{ts}_{suffix}"
+                suffix += 1
+            backup_dir = candidate
             shutil.copytree(target_dir, backup_dir)
         shutil.rmtree(target_dir)
 

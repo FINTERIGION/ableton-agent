@@ -10,23 +10,176 @@ from .common import (
 )
 
 
+def _serialize_param(p, p_idx):
+    p_min = float(p.min)
+    p_max = float(p.max)
+    p_val = float(p.value)
+    span = p_max - p_min
+    norm_val = (p_val - p_min) / span if abs(span) > 1e-12 else 0.0
+    is_quant = bool(getattr(p, "is_quantized", False))
+    is_enabled = bool(getattr(p, "is_enabled", True))
+    item = {
+        "index": p_idx,
+        "name": p.name,
+        "value": round(p_val, 5),
+        "min": round(p_min, 5),
+        "max": round(p_max, 5),
+        "normalized_value": round(max(0.0, min(1.0, norm_val)), 5),
+        "is_quantized": is_quant,
+        "is_enabled": is_enabled,
+        "is_automatable": bool(getattr(p, "is_automatable", is_enabled)),
+        "automation_state": int(getattr(p, "automation_state", 0)),
+        "display": safe_str_for_value(p, p_val),
+    }
+    if is_quant:
+        raw_items = getattr(p, "value_items", None)
+        if raw_items is not None:
+            try:
+                items_list = [str(x) for x in raw_items]
+                if len(items_list) <= 24:
+                    item["value_items"] = items_list
+            except Exception:
+                pass
+    return item
+
+
+def _collect_device_hints(dev):
+    """Surface notable preset defaults (very quiet initial volume or built-in arpeggiator)."""
+    hints = []
+    dev_name = str(getattr(dev, "name", "") or "")
+    cls_name = str(getattr(dev, "class_name", "") or "")
+    params = list(getattr(dev, "parameters", []))
+
+    has_arp = ("arp" in dev_name.lower()) or ("arpeggiator" in cls_name.lower())
+    low_gain_hint = None
+
+    for p in params:
+        p_name = str(getattr(p, "name", "") or "")
+        p_low = p_name.lower()
+        if not has_arp and ("arp " in p_low or p_low.startswith("arp") or "arpeggiator" in p_low):
+            has_arp = True
+        if low_gain_hint is None and p_low in (
+            "volume",
+            "gain",
+            "output",
+            "output gain",
+            "master",
+            "level",
+        ):
+            disp = safe_str_for_value(p, p.value)
+            num, unit = _parse_physical_display(disp)
+            if unit == "db" and num is not None and num <= -9.0:
+                low_gain_hint = (
+                    "Device '%s' initial '%s' is %s (consider raising or gain-staging before mixing)."
+                    % (dev_name, p_name, disp)
+                )
+
+    if low_gain_hint:
+        hints.append(low_gain_hint)
+    if has_arp:
+        hints.append(
+            "Device '%s' appears to contain an internal Arpeggiator — hold sustained chords/notes "
+            "or inspect/disable its arp parameters with get_device_params() before writing dense 1/16 notes."
+            % dev_name
+        )
+    return hints
+
+
+def _same_live_obj(a, b):
+    ptr_a = getattr(a, "_live_ptr", None)
+    ptr_b = getattr(b, "_live_ptr", None)
+    if ptr_a is not None and ptr_b is not None:
+        return ptr_a == ptr_b
+    return a == b
+
+
+def _find_device_index_in_list(dev_list, target_dev):
+    for idx, dev in enumerate(dev_list):
+        if _same_live_obj(dev, target_dev):
+            return idx
+    return None
+
+
+def _resolve_target_position(track, position_spec, *, for_load=False):
+    """Parse position ('end', 'start', int/numeric str, 'before:<dev>', 'after:<dev>')."""
+    dev_list = list(track.devices)
+    if position_spec is None:
+        return None if for_load else len(dev_list)
+    if isinstance(position_spec, int):
+        if position_spec < 0:
+            return None if for_load else len(dev_list)
+        return position_spec
+
+    raw = str(position_spec).strip()
+    low = raw.lower()
+    if not raw or low == "end":
+        return None if for_load else len(dev_list)
+    if low == "start":
+        return 0
+    if low.startswith("before:"):
+        ref = raw.split(":", 1)[1].strip()
+        _, idx = resolve_device(track, ref)
+        return idx
+    if low.startswith("after:"):
+        ref = raw.split(":", 1)[1].strip()
+        _, idx = resolve_device(track, ref)
+        return idx + 1
+    try:
+        val = int(raw)
+        if val < 0:
+            return None if for_load else len(dev_list)
+        return val
+    except ValueError:
+        raise CommandError(
+            "ERR_INVALID_PARAM",
+            "Invalid device position '%s'. Use 'end', 'start', an integer index, 'before:<dev>', or 'after:<dev>'."
+            % raw,
+        ) from None
+
+
+def _move_device_to_index(live_song, dev, source_track, target_track, desired_idx):
+    move_fn = getattr(live_song, "move_device", None)
+    if not callable(move_fn):
+        raise CommandError(
+            "ERR_LOM_UNSUPPORTED",
+            "Song.move_device requires Ableton Live 12+.",
+        )
+
+    same_track = _same_live_obj(source_track, target_track)
+    target_devices = list(target_track.devices)
+    cur_idx = _find_device_index_in_list(target_devices, dev) if same_track else None
+
+    if same_track:
+        max_valid = max(0, len(target_devices) - 1)
+        clamped = max(0, min(int(desired_idx), max_valid))
+        if cur_idx == clamped:
+            return cur_idx, clamped
+        move_fn(dev, target_track, clamped)
+        after_list = list(target_track.devices)
+        actual_idx = _find_device_index_in_list(after_list, dev)
+        # Compensate if Live evaluated target_position against the pre-removal device list
+        if (
+            cur_idx is not None
+            and clamped > cur_idx
+            and actual_idx == clamped - 1
+            and clamped < len(after_list)
+        ):
+            move_fn(dev, target_track, min(clamped + 1, len(after_list)))
+            after_list = list(target_track.devices)
+            actual_idx = _find_device_index_in_list(after_list, dev)
+        return (actual_idx if actual_idx is not None else clamped), clamped
+
+    clamped = max(0, min(int(desired_idx), len(target_devices)))
+    move_fn(dev, target_track, clamped)
+    after_list = list(target_track.devices)
+    actual_idx = _find_device_index_in_list(after_list, dev)
+    return (actual_idx if actual_idx is not None else clamped), clamped
+
+
 def _serialize_device_summary(dev, idx, include_all_params=False):
     params = list(dev.parameters)
     limit = len(params) if include_all_params else 24
-    serialized_params = []
-    for p_idx, p in enumerate(params[:limit]):
-        serialized_params.append(
-            {
-                "index": p_idx,
-                "name": p.name,
-                "value": round(float(p.value), 5),
-                "min": round(float(p.min), 5),
-                "max": round(float(p.max), 5),
-                "is_quantized": bool(getattr(p, "is_quantized", False)),
-                "is_enabled": bool(getattr(p, "is_enabled", True)),
-                "display": safe_str_for_value(p, p.value),
-            }
-        )
+    serialized_params = [_serialize_param(p, p_idx) for p_idx, p in enumerate(params[:limit])]
     return {
         "index": idx,
         "name": dev.name,
@@ -52,39 +205,63 @@ def handle_load_device(ctx, params):
         raise CommandError("ERR_INVALID_PARAM", "Browser item '%s' is not loadable." % item.name)
 
     before_devices = list(track.devices)
+    position_spec = params.get("position", "end")
+    target_pos = _resolve_target_position(track, position_spec, for_load=True)
 
     live_song.view.selected_track = track
-    if before_devices and params.get("position", "end") == "end":
+    if before_devices and target_pos is None:
         try:
             live_song.view.select_device(before_devices[-1])
+        except Exception:
+            pass
+    elif before_devices and target_pos is not None:
+        # Pre-select adjacent device as a hint before loading, then enforce exact slot via move_device
+        anchor_idx = max(0, min(target_pos - 1, len(before_devices) - 1))
+        try:
+            live_song.view.select_device(before_devices[anchor_idx])
         except Exception:
             pass
 
     browser.load_item(item)
 
     after_devices = list(track.devices)
-    added = []
+    added_devs = []
     # Ableton's Boost.Python wrappers get new Python id() on each list(track.devices) call,
     # so compare using Live's C++ object equality (`==`) / `_live_ptr` instead of Python id().
-    for idx, dev in enumerate(after_devices):
-        dev_ptr = getattr(dev, "_live_ptr", None)
-        already_existed = False
-        for prev in before_devices:
-            prev_ptr = getattr(prev, "_live_ptr", None)
-            if dev_ptr is not None and prev_ptr is not None:
-                if dev_ptr == prev_ptr:
-                    already_existed = True
-                    break
-            elif dev == prev:
-                already_existed = True
-                break
+    for dev in after_devices:
+        already_existed = any(_same_live_obj(dev, prev) for prev in before_devices)
         if not already_existed:
-            added.append((idx, dev))
+            added_devs.append(dev)
 
     # Fallback by trailing slice if Live reused proxies unexpectedly
-    if not added and len(after_devices) > len(before_devices):
-        for idx in range(len(before_devices), len(after_devices)):
-            added.append((idx, after_devices[idx]))
+    if not added_devs and len(after_devices) > len(before_devices):
+        added_devs = list(after_devices[len(before_devices) :])
+
+    warnings = []
+    if target_pos is not None and added_devs:
+        if callable(getattr(live_song, "move_device", None)):
+            for offset, dev in enumerate(added_devs):
+                actual_idx, clamped = _move_device_to_index(
+                    live_song, dev, track, track, target_pos + offset
+                )
+                if actual_idx != clamped:
+                    warnings.append(
+                        "Live placed '%s' at index %d instead of requested %d "
+                        "(enforcing MIDI FX -> Instrument -> Audio FX chain order)."
+                        % (dev.name, actual_idx, clamped)
+                    )
+        else:
+            warnings.append(
+                "Requested position '%s' could not be enforced because Song.move_device is unavailable on this Live build."
+                % position_spec
+            )
+
+    after_devices = list(track.devices)
+    added = []
+    for dev in added_devs:
+        final_idx = _find_device_index_in_list(after_devices, dev)
+        if final_idx is not None:
+            added.append((final_idx, dev))
 
     rename_to = params.get("rename_to")
     if rename_to and added:
@@ -93,14 +270,24 @@ def handle_load_device(ctx, params):
         except Exception:
             pass
 
-    return {
+    hints = []
+    for _, dev in added:
+        hints.extend(_collect_device_hints(dev))
+
+    res = {
         "track_kind": kind,
         "track_index": track_idx,
         "track_name": track.name,
         "loaded_item_name": item.name,
         "added_devices": [_serialize_device_summary(dev, idx) for idx, dev in added],
         "device_count": len(after_devices),
+        "device_chain": [{"index": i, "name": d.name} for i, d in enumerate(after_devices)],
     }
+    if warnings:
+        res["warnings"] = warnings
+    if hints:
+        res["hints"] = hints[:4]
+    return res
 
 
 def handle_get_drum_pads(ctx, params):
@@ -163,11 +350,151 @@ def handle_inspect_device(ctx, params):
     }
 
 
+def handle_get_device_params(ctx, params):
+    """Return full, filtered, or paginated parameters for a device without the 16-param preview cap."""
+    live_song = ctx.get_song()
+    track, kind, track_idx = resolve_track(live_song, params.get("track_ref"))
+    dev, dev_idx = resolve_device(track, params.get("device_ref"))
+
+    query = str(params.get("query") or "").strip().lower()
+    tokens = [tok for tok in query.split() if tok] if query else []
+    only_enabled = bool(params.get("only_enabled", False))
+    offset = max(0, int(params.get("offset", 0)))
+    limit = max(1, min(256, int(params.get("limit", 64))))
+
+    all_params = list(dev.parameters)
+    matched = []
+    for p_idx, p in enumerate(all_params):
+        if only_enabled and not bool(getattr(p, "is_enabled", True)):
+            continue
+        p_name_low = str(getattr(p, "name", "") or "").lower()
+        if tokens and not all(tok in p_name_low for tok in tokens):
+            continue
+        matched.append((p_idx, p))
+
+    page = matched[offset : offset + limit]
+    serialized = [_serialize_param(p, p_idx) for p_idx, p in page]
+
+    return {
+        "track_kind": kind,
+        "track_index": track_idx,
+        "track_name": track.name,
+        "device_index": dev_idx,
+        "device_name": dev.name,
+        "class_name": getattr(dev, "class_name", ""),
+        "is_active": bool(getattr(dev, "is_active", True)),
+        "can_have_drum_pads": bool(getattr(dev, "can_have_drum_pads", False)),
+        "query": query or None,
+        "total_parameters": len(all_params),
+        "matched_count": len(matched),
+        "offset": offset,
+        "limit": limit,
+        "has_more": (offset + len(serialized)) < len(matched),
+        "parameters": serialized,
+    }
+
+
+def handle_delete_device(ctx, params):
+    live_song = ctx.get_song()
+    track, kind, track_idx = resolve_track(live_song, params.get("track_ref"))
+    dev, dev_idx = resolve_device(track, params.get("device_ref"))
+    del_fn = getattr(track, "delete_device", None)
+    if not callable(del_fn):
+        raise CommandError(
+            "ERR_LOM_UNSUPPORTED",
+            "Track.delete_device is unavailable on this Live build.",
+        )
+
+    dev_name = dev.name
+    del_fn(dev_idx)
+    remaining = [{"index": i, "name": d.name} for i, d in enumerate(list(track.devices))]
+    return {
+        "deleted": True,
+        "track_kind": kind,
+        "track_index": track_idx,
+        "track_name": track.name,
+        "deleted_device_index": dev_idx,
+        "deleted_device_name": dev_name,
+        "device_count": len(remaining),
+        "remaining_devices": remaining,
+    }
+
+
+def handle_move_device(ctx, params):
+    live_song = ctx.get_song()
+    src_track, src_kind, src_idx = resolve_track(live_song, params.get("track_ref"))
+    dev, old_idx = resolve_device(src_track, params.get("device_ref"))
+
+    target_track_ref = params.get("target_track_ref")
+    if target_track_ref is not None:
+        dst_track, dst_kind, dst_idx = resolve_track(live_song, target_track_ref)
+    else:
+        dst_track, dst_kind, dst_idx = src_track, src_kind, src_idx
+
+    position_spec = params.get("target_position", "end")
+    desired_idx = _resolve_target_position(dst_track, position_spec, for_load=False)
+    # On same-track relative moves ("before:"/"after:"), shifting right past the anchor
+    # removes the moving device from an earlier slot, shifting the anchor left by 1.
+    if _same_live_obj(src_track, dst_track) and isinstance(position_spec, str):
+        pos_low = position_spec.strip().lower()
+        if (pos_low.startswith("before:") or pos_low.startswith("after:")) and desired_idx > old_idx:
+            desired_idx = max(0, desired_idx - 1)
+    new_idx, clamped = _move_device_to_index(live_song, dev, src_track, dst_track, desired_idx)
+
+    warnings = []
+    if new_idx != clamped:
+        warnings.append(
+            "Live placed '%s' at index %d instead of requested %d "
+            "(enforcing MIDI FX -> Instrument -> Audio FX chain order)."
+            % (dev.name, new_idx, clamped)
+        )
+
+    dst_devices = [{"index": i, "name": d.name} for i, d in enumerate(list(dst_track.devices))]
+    res = {
+        "moved": True,
+        "device_name": dev.name,
+        "source_track_kind": src_kind,
+        "source_track_index": src_idx,
+        "source_track_name": src_track.name,
+        "target_track_kind": dst_kind,
+        "target_track_index": dst_idx,
+        "target_track_name": dst_track.name,
+        "old_index": old_idx,
+        "requested_position": position_spec,
+        "new_index": new_idx,
+        "target_devices": dst_devices,
+    }
+    if warnings:
+        res["warnings"] = warnings
+    return res
+
+
 def _parse_physical_display(text):
-    """Parse a Live parameter display string (Hz/kHz, dB, %, ms/s, st) into (numeric_value, unit_family)."""
+    """Parse a Live parameter display string (Hz/kHz, dB, %, ms/s, st, deg/°, ratio, bpm) into (numeric, unit_family)."""
     cleaned = str(text).strip().replace("\u2212", "-").replace(",", ".")
     lower = cleaned.lower()
-    if "inf" in lower or cleaned == "-oo":
+
+    # Ratio formats: "4.00 : 1", "4:1", "inf : 1", "1 : 4.17", "1 : inf"
+    if ":" in lower:
+        parts = [p.strip() for p in lower.split(":", 1)]
+        if len(parts) == 2:
+            lhs, rhs = parts
+            if rhs in ("1", "1.0", "1.00"):
+                if "inf" in lhs or "\u221e" in lhs:
+                    return (1000.0, "ratio")
+                try:
+                    return (float(lhs), "ratio")
+                except ValueError:
+                    return (None, None)
+            if lhs in ("1", "1.0", "1.00"):
+                if "inf" in rhs or "\u221e" in rhs:
+                    return (1000.0, "inv_ratio")
+                try:
+                    return (float(rhs), "inv_ratio")
+                except ValueError:
+                    return (None, None)
+
+    if "inf" in lower or "\u221e" in lower or cleaned == "-oo":
         return (-120.0, "db")
 
     if lower.endswith("khz"):
@@ -200,6 +527,21 @@ def _parse_physical_display(text):
             return (float(lower[:-2].strip()), "st")
         except ValueError:
             return (None, None)
+    if lower.endswith("\u00b0"):
+        try:
+            return (float(lower[:-1].strip()), "deg")
+        except ValueError:
+            return (None, None)
+    if lower.endswith("deg"):
+        try:
+            return (float(lower[:-3].strip()), "deg")
+        except ValueError:
+            return (None, None)
+    if lower.endswith("bpm"):
+        try:
+            return (float(lower[:-3].strip()), "bpm")
+        except ValueError:
+            return (None, None)
     if lower.endswith("%"):
         try:
             return (float(lower[:-1].strip()), "pct")
@@ -212,7 +554,7 @@ def _parse_physical_display(text):
 
 
 def resolve_value_from_display_string(param, display_target):
-    """Resolve raw Live parameter value from a human physical string like '-1.2 dB', '160 Hz', '35 %', or 'On'."""
+    """Resolve raw Live parameter value from a human physical string like '-1.2 dB', '160 Hz', '35 %', '180 °', '4:1', or 'On'."""
     target_str = str(display_target).strip()
     target_lower = target_str.lower()
     p_min = float(param.min)
@@ -239,9 +581,19 @@ def resolve_value_from_display_string(param, display_target):
             "Could not parse display target '%s' for parameter '%s'." % (display_target, param.name),
         )
 
-    # Detect direction (monotonic ascending vs descending) via endpoints
-    min_num, _ = _parse_physical_display(safe_str_for_value(param, p_min))
-    max_num, _ = _parse_physical_display(safe_str_for_value(param, p_max))
+    # Detect direction (monotonic ascending vs descending) and validate unit compatibility via endpoints
+    min_disp = safe_str_for_value(param, p_min)
+    max_disp = safe_str_for_value(param, p_max)
+    min_num, min_unit = _parse_physical_display(min_disp)
+    max_num, max_unit = _parse_physical_display(max_disp)
+    endpoint_units = {u for u in (min_unit, max_unit) if u and u != "num"}
+    if target_unit and target_unit != "num" and endpoint_units and target_unit not in endpoint_units:
+        raise CommandError(
+            "ERR_INVALID_PARAM",
+            "Unit mismatch for parameter '%s': target '%s' (%s), parameter range is '%s' .. '%s'."
+            % (param.name, display_target, target_unit, min_disp, max_disp),
+        )
+
     ascending = True
     if min_num is not None and max_num is not None:
         ascending = max_num >= min_num
@@ -259,7 +611,7 @@ def resolve_value_from_display_string(param, display_target):
     low = p_min
     high = p_max
     best = 0.5 * (low + high)
-    for _ in range(18):
+    for _ in range(20):
         mid = 0.5 * (low + high)
         mid_num, _ = _parse_physical_display(safe_str_for_value(param, mid))
         if mid_num is None:
@@ -270,7 +622,18 @@ def resolve_value_from_display_string(param, display_target):
             high = mid
         best = mid
 
-    return best
+    # Pick the closest endpoint among (low, best, high) to avoid 0.1 dB one-sided rounding drift
+    best_cand = best
+    best_err = float("inf")
+    for cand in (low, best, high):
+        c_num, _ = _parse_physical_display(safe_str_for_value(param, cand))
+        if c_num is not None:
+            err = abs(c_num - target_num)
+            if err < best_err:
+                best_err = err
+                best_cand = cand
+
+    return best_cand
 
 
 def handle_set_device_params(ctx, params):

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ableton_agent.config import RuntimeConfig, load_config
 from ableton_agent.installer.ableton_paths import parse_user_library_from_cfg
 from ableton_agent.installer.hosts import install_antigravity_plugin
 from ableton_agent.installer.remote_script import check_remote_script_sync, deploy_remote_script
@@ -109,3 +110,87 @@ def test_pre_tool_use_guard_hook_subprocess():
     # Non-destructive write_midi_clip -> allow
     r4 = _run_guard({"toolCall": {"name": "ableton-producer-daw__write_midi_clip", "args": {"track_ref": 0}}})
     assert r4["decision"] == "allow"
+
+    # Antigravity lazy MCP wrapper (call_mcp_tool with PascalCase ToolName & nested Arguments)
+    r5 = _run_guard(
+        {
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "ableton-producer_ableton-producer-daw",
+                    "ToolName": "delete_track",
+                    "Arguments": {"track_ref": "Bass"},
+                },
+            }
+        }
+    )
+    assert r5["decision"] == "ask" and "Bass" in r5["reason"]
+
+    r6 = _run_guard(
+        {
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "ableton-producer_ableton-producer-daw",
+                    "ToolName": "batch_arrange",
+                    "Arguments": {"overwrite": True, "sections": []},
+                },
+            }
+        }
+    )
+    assert r6["decision"] == "ask"
+
+    r7 = _run_guard(
+        {
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "ableton-producer_ableton-producer-daw",
+                    "ToolName": "batch_arrange",
+                    "Arguments": {"overwrite": False, "sections": []},
+                },
+            }
+        }
+    )
+    assert r7["decision"] == "allow"
+
+    # JSON-stringified Arguments wrapper
+    r8 = _run_guard(
+        {
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ToolName": "batch_arrange",
+                    "Arguments": json.dumps({"overwrite": True}),
+                },
+            }
+        }
+    )
+    assert r8["decision"] == "ask"
+
+
+def test_shared_browser_index_path_and_overrides(tmp_path, monkeypatch):
+    local_app = tmp_path / "localappdata"
+    plugin_data = tmp_path / "plugin_data"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.setenv("PLUGIN_DATA", str(plugin_data))
+    monkeypatch.setenv("ABLETON_DATA_DIR", str(plugin_data))
+    monkeypatch.delenv("ABLETON_INDEX_PATH", raising=False)
+
+    cfg = load_config()
+    assert cfg.data_dir == plugin_data
+    assert cfg.browser_index_path == local_app / "ableton-agent" / "browser_index.db"
+
+    custom_idx = tmp_path / "custom" / "my_idx.db"
+    monkeypatch.setenv("ABLETON_INDEX_PATH", str(custom_idx))
+    cfg_override = load_config()
+    assert cfg_override.browser_index_path == custom_idx
+
+    isolated_dir = tmp_path / "iso"
+    cfg_iso = RuntimeConfig(
+        host="127.0.0.1",
+        port=9877,
+        default_timeout_sec=5.0,
+        data_dir=isolated_dir,
+    )
+    assert cfg_iso.browser_index_path == isolated_dir / "browser_index.db"

@@ -7,7 +7,7 @@ def _parse_db_display(display_str):
     """Parse Ableton's str_for_value() output (e.g. '-6.0 dB', '0.0 dB', '-inf dB')."""
     text = str(display_str).strip().replace("\u2212", "-").replace(",", ".")
     lower = text.lower()
-    if "inf" in lower or text == "-oo" or lower == "off":
+    if "inf" in lower or "\u221e" in lower or text == "-oo" or lower == "off":
         return None
     cleaned = lower.replace("db", "").strip()
     try:
@@ -145,6 +145,13 @@ def handle_set_mixer(ctx, params):
                 send_param = sends_list[s_idx]
                 if isinstance(level, dict) and "db" in level:
                     raw = ctx.volume_mapper.db_to_value(send_param, float(level["db"]))
+                elif isinstance(level, str) and "db" in level.lower():
+                    parsed_db = _parse_db_display(level)
+                    raw = (
+                        float(getattr(send_param, "min", 0.0))
+                        if parsed_db is None
+                        else ctx.volume_mapper.db_to_value(send_param, parsed_db)
+                    )
                 else:
                     val = float(level)
                     raw = (

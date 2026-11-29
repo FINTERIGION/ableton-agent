@@ -42,7 +42,7 @@ Use `search_browser()` with these high-hit keywords:
   - `Bass`: `channel_strip` (`low_cut_hz=30`, `warmth=35`, `stereo_width=0`)
   - `Master`: `master_chain` (`glue=35`, `air=-0.5`, `loudness=40`, `ceiling_db=-1.0`)
 - **Target `listen_and_analyze` Metrics**:
-  - `integrated_lufs`: `-14.5` to `-11.0 LUFS`
+  - `integrated_lufs`: `-15.0` to `-10.5 LUFS`
   - `true_peak_dbtp`: `<= -1.0 dBTP`
-  - `crest_factor_db`: `>= 7.5 dB` (keep cozy dynamics — do not brickwall!)
-  - `band_energy_pct`: Warm bass (`20–45%`), clean low-mids (`<= 34%`), smooth rolled-off highs (`3–15%`).
+  - `crest_factor_db`: `>= 7.0 dB` (keep cozy dynamics — do not brickwall!)
+  - `band_energy_pct`: Sub `<= 24%`, Bass `18–48%`, Low-Mid `<= 34%`, High `2–18%` (smooth rolled-off highs).

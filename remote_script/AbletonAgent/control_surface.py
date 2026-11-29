@@ -16,7 +16,7 @@ except Exception:  # pragma: no cover - fallback for older Live builds
     _FRAMEWORK_NAME = "_Framework"
 
 from . import PROTOCOL_VERSION, SCRIPT_VERSION
-from .handlers import CommandError, dispatch_command
+from .handlers import CommandError, DeferredResponse, dispatch_command
 from .handlers.mixer import VolumeMapper
 from .server import DEFAULT_PORT, FramedTcpServer
 
@@ -52,7 +52,11 @@ class AbletonAgentControlSurface(_BaseControlSurface):
         self.volume_mapper = VolumeMapper()
         self._listeners_attached = False
 
-        port = int(os.environ.get("ABLETON_AGENT_PORT", str(DEFAULT_PORT)))
+        raw_port = os.environ.get("ABLETON_PORT") or os.environ.get("ABLETON_AGENT_PORT") or str(DEFAULT_PORT)
+        try:
+            port = int(raw_port)
+        except ValueError:
+            port = DEFAULT_PORT
         self._server = FramedTcpServer(
             dispatch_fn=self._enqueue_and_wait,
             log_fn=self.log_info,
@@ -171,7 +175,12 @@ class AbletonAgentControlSurface(_BaseControlSurface):
                 },
             }
 
-        timeout_sec = float(request.get("timeout_sec") or 15.0)
+        try:
+            timeout_sec = float(request.get("timeout_sec") or 15.0)
+            if not (0.5 <= timeout_sec <= 300.0):
+                timeout_sec = max(0.5, min(300.0, timeout_sec))
+        except (TypeError, ValueError):
+            timeout_sec = 15.0
         priority = request.get("priority", "interactive")
         reply_queue = queue.Queue(maxsize=1)
         task = _PendingTask(request, reply_queue, time.monotonic() + timeout_sec)
@@ -239,11 +248,7 @@ class AbletonAgentControlSurface(_BaseControlSurface):
             if time.monotonic() > task.deadline:
                 continue
 
-            response = self._execute_on_main_thread(task.request)
-            try:
-                task.reply_queue.put_nowait(response)
-            except queue.Full:
-                pass
+            self._execute_task_on_main_thread(task)
 
             executed += 1
             if (time.monotonic() - tick_start) >= MAIN_THREAD_BUDGET_SEC:
@@ -252,20 +257,17 @@ class AbletonAgentControlSurface(_BaseControlSurface):
         if self._has_pending_tasks() and not self._disconnected:
             self._request_drain()
 
-    def _execute_on_main_thread(self, request):
-        req_id = request.get("id")
-        command = request.get("command")
-        params = request.get("params") or {}
-        try:
-            result = dispatch_command(self, command, params)
-            return {
-                "id": req_id,
-                "ok": True,
-                "state_revision": self.state_revision,
-                "result": result,
-                "error": None,
-            }
-        except CommandError as exc:
+    def _format_ok_response(self, req_id, result):
+        return {
+            "id": req_id,
+            "ok": True,
+            "state_revision": self.state_revision,
+            "result": result,
+            "error": None,
+        }
+
+    def _format_error_response(self, req_id, command, exc):
+        if isinstance(exc, CommandError):
             return {
                 "id": req_id,
                 "ok": False,
@@ -277,20 +279,58 @@ class AbletonAgentControlSurface(_BaseControlSurface):
                     "details": exc.details,
                 },
             }
+        tb = traceback.format_exc()
+        self.log_info("Unhandled error in command '%s':\n%s" % (command, tb))
+        return {
+            "id": req_id,
+            "ok": False,
+            "state_revision": self.state_revision,
+            "result": None,
+            "error": {
+                "code": "ERR_INTERNAL",
+                "message": str(exc),
+                "details": {"command": command, "type": type(exc).__name__},
+            },
+        }
+
+    def _execute_task_on_main_thread(self, task):
+        request = task.request
+        req_id = request.get("id")
+        command = request.get("command")
+        params = request.get("params") or {}
+
+        def _deliver(payload):
+            try:
+                task.reply_queue.put_nowait(payload)
+            except queue.Full:
+                pass
+
+        try:
+            result = dispatch_command(self, command, params)
+            if isinstance(result, DeferredResponse):
+                settled = {"done": False}
+
+                def _resolve(final_result):
+                    if settled["done"]:
+                        return
+                    settled["done"] = True
+                    _deliver(self._format_ok_response(req_id, final_result))
+
+                def _reject(exc):
+                    if settled["done"]:
+                        return
+                    settled["done"] = True
+                    _deliver(self._format_error_response(req_id, command, exc))
+
+                try:
+                    result.starter_fn(_resolve, _reject)
+                except Exception as exc:
+                    _reject(exc)
+                return
+
+            _deliver(self._format_ok_response(req_id, result))
         except Exception as exc:
-            tb = traceback.format_exc()
-            self.log_info("Unhandled error in command '%s':\n%s" % (command, tb))
-            return {
-                "id": req_id,
-                "ok": False,
-                "state_revision": self.state_revision,
-                "result": None,
-                "error": {
-                    "code": "ERR_INTERNAL",
-                    "message": str(exc),
-                    "details": {"command": command, "type": type(exc).__name__},
-                },
-            }
+            _deliver(self._format_error_response(req_id, command, exc))
 
     def disconnect(self):
         self._disconnected = True

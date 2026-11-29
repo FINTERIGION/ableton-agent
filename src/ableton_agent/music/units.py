@@ -68,8 +68,8 @@ def parse_root_note(root: int | str) -> int:
 
 
 def parse_pitch(pitch: int | str) -> int:
-    """Parse MIDI pitch from integer (0..127) or scientific note name (C3=60 or C4=60 Ableton C3 convention note: standard MIDI C4=60)."""
-    if isinstance(pitch, int):
+    """Parse MIDI pitch from integer (0..127) or scientific note name (standard MIDI C4=60; note Ableton Live UI displays MIDI 60 as C3)."""
+    if isinstance(pitch, int) and not isinstance(pitch, bool):
         if 0 <= pitch <= 127:
             return pitch
         raise ValueError(f"MIDI pitch must be 0..127, got {pitch}")
@@ -148,6 +148,9 @@ def interpolate_automation_curve(
                     "value": round(val, 5),
                 }
             )
+    if not segments:
+        last = ordered[-1]
+        return [{"time": round(last["time"], 5), "length": round(step, 5), "value": round(last["value"], 5)}]
     return segments
 
 
@@ -158,6 +161,8 @@ def normalize_note_input(
     sig_den: int = 4,
 ) -> dict[str, Any]:
     """Convert flexible LLM note dicts (bar/beat or start_time, pitch name or int) to canonical beats."""
+    if "pitch" not in note or note["pitch"] is None:
+        raise ValueError("Each note must provide a 'pitch' field (e.g. 'C4' or 60).")
     pitch = parse_pitch(note["pitch"])
     if "start_time" in note:
         start_time = float(note["start_time"])
