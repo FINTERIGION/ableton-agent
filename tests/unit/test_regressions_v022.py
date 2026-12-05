@@ -517,7 +517,7 @@ def test_song_settings_validation_units_and_cli_uninstall(tmp_path):
     assert cli_main(["uninstall"]) == 2
 
     # Plugin sync check + remote script extra-file detection + source version helper
-    dest = install_antigravity_plugin(target_dir=tmp_path / "ableton-producer")
+    dest = install_antigravity_plugin(target_dir=tmp_path / "ableton-agent")
     ok_sync, _ = check_antigravity_plugin_sync(dest)
     assert ok_sync is True
     (dest / "plugin.json").write_text("{}", encoding="utf-8")

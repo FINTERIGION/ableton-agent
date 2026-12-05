@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ableton_agent import PLUGIN_NAME
+from ableton_agent import MCP_SERVER_NAME, PLUGIN_NAME
 from ableton_agent.config import find_repo_root
 
 
@@ -33,22 +33,37 @@ def _python_exe_str() -> str:
     return str(Path(sys.executable).resolve())
 
 
+def _clear_directory_contents(directory: Path) -> None:
+    """Delete files/subdirs inside a directory without failing if Windows holds a watch handle on the root."""
+    for child in list(directory.iterdir()):
+        if child.is_dir():
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            try:
+                child.unlink()
+            except OSError:
+                pass
+
+
 def install_antigravity_plugin(target_dir: Path | None = None) -> Path:
-    """Install ableton-producer plugin into ~/.gemini/config/plugins/ableton-producer/ with resolved Python paths."""
+    """Install ableton-agent plugin into ~/.gemini/config/plugins/ableton-agent/ with resolved Python paths."""
     source = locate_plugin_source()
     dest = target_dir or antigravity_global_plugin_dir()
     dest.parent.mkdir(parents=True, exist_ok=True)
 
+    if target_dir is None:
+        # Clean up legacy pre-rename plugin directory so Antigravity does not load duplicate plugins
+        legacy_dir = dest.parent / "ableton-producer"
+        if legacy_dir.exists() and legacy_dir != dest:
+            _clear_directory_contents(legacy_dir)
+            try:
+                legacy_dir.rmdir()
+            except OSError:
+                pass
+
     if dest.exists():
         # Clear stale files inside dest without deleting dest root itself (Windows IDE may hold a handle on dest)
-        for child in list(dest.iterdir()):
-            if child.is_dir():
-                shutil.rmtree(child, ignore_errors=True)
-            else:
-                try:
-                    child.unlink()
-                except OSError:
-                    pass
+        _clear_directory_contents(dest)
 
     shutil.copytree(
         source,
@@ -62,7 +77,7 @@ def install_antigravity_plugin(target_dir: Path | None = None) -> Path:
     # Stamp installed mcp_config.json with direct venv python.exe for fast, cwd-independent startup
     mcp_cfg = {
         "mcpServers": {
-            "ableton-producer-daw": {
+            MCP_SERVER_NAME: {
                 "command": py_exe,
                 "args": ["-m", "ableton_agent.mcp_server.server"],
                 "env": {
@@ -135,7 +150,11 @@ def check_antigravity_plugin_sync(target_dir: Path | None = None) -> tuple[bool,
 def remove_antigravity_plugin(target_dir: Path | None = None) -> bool:
     dest = target_dir or antigravity_global_plugin_dir()
     if dest.exists():
-        shutil.rmtree(dest)
+        _clear_directory_contents(dest)
+        try:
+            dest.rmdir()
+        except OSError:
+            pass
         return True
     return False
 
@@ -150,14 +169,14 @@ def render_multi_host_configs() -> dict[str, Any]:
     return {
         "claude_desktop_json": {
             "mcpServers": {
-                "ableton-producer-daw": mcp_entry,
+                MCP_SERVER_NAME: mcp_entry,
             }
         },
         "claude_code_cli": (
-            f'claude mcp add ableton-producer-daw -- "{py_exe}" -m ableton_agent.mcp_server.server'
+            f'claude mcp add {MCP_SERVER_NAME} -- "{py_exe}" -m ableton_agent.mcp_server.server'
         ),
         "codex_toml": (
-            "[mcp_servers.ableton_producer_daw]\n"
+            f"[mcp_servers.{MCP_SERVER_NAME}]\n"
             f'command = "{py_exe.replace(chr(92), chr(92) * 2)}"\n'
             'args = ["-m", "ableton_agent.mcp_server.server"]\n'
         ),

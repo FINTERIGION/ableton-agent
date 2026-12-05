@@ -1,9 +1,9 @@
 ---
-name: ableton-producer
+name: ableton-agent
 description: >-
   Guides AI-assisted music production, MIDI composition, sound design, full-song arrangement,
   semantic mixing, and acoustic self-listening in Ableton Live 12 Suite using the
-  ableton-producer-daw MCP server across 10+ electronic and modern music genres (plus user-editable YAML genres).
+  ableton-agent MCP server across 10+ electronic and modern music genres (plus user-editable YAML genres).
 ---
 
 # Ableton Live 12 AI Producer Workflow (v0.3 — Creative & Pro Studio Suite)

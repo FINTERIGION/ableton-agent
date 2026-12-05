@@ -21,7 +21,7 @@ from ableton_agent.memory.store import ProjectMemoryStore
 from ableton_agent.music.harmony import generate_chord_progression
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GUARD_SCRIPT = REPO_ROOT / "plugins" / "ableton-producer" / "hooks" / "guard.py"
+GUARD_SCRIPT = REPO_ROOT / "plugins" / "ableton-agent" / "hooks" / "guard.py"
 REMOTE_HANDLERS_PARENT = REPO_ROOT / "remote_script"
 if str(REMOTE_HANDLERS_PARENT) not in sys.path:
     sys.path.insert(0, str(REMOTE_HANDLERS_PARENT))

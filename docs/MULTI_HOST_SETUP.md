@@ -4,13 +4,13 @@
 
 ## 1. Antigravity (Recommended — Native Plugin)
 
-Two ways to load the `ableton-producer` plugin:
+Two ways to load the `ableton-agent` plugin:
 - **Global install (works in every workspace)**:
   ```powershell
   uv run ableton-agent install --all
   ```
-  Installs to `~/.gemini/config/plugins/ableton-producer/` (automatically discovered by Antigravity with zero restart).
-- **Workspace development mode**: Opening `d:\Projects\ableton-agent` automatically discovers `plugins/ableton-producer/` via `.agents/plugins.json`.
+  Installs to `~/.gemini/config/plugins/ableton-agent/` (automatically discovered by Antigravity with zero restart).
+- **Workspace development mode**: Opening `d:\Projects\ableton-agent` automatically discovers `plugins/ableton-agent/` via `.agents/plugins.json`.
 
 ## 2. Claude Desktop, Claude Code, and Codex
 
@@ -21,7 +21,7 @@ uv run ableton-agent hosts-config
 and paste the generated block into:
 - **Claude Desktop**: `%APPDATA%\Claude\claude_desktop_config.json` (also receives the 6 built-in `@mcp.prompt()` producer workflow prompts!)
 - **Claude Code**: Run the printed `claude mcp add ...` command.
-- **Codex**: Add the printed `[mcp_servers.ableton-producer-daw]` section to `~/.codex/config.toml`.
+- **Codex**: Add the printed `[mcp_servers.ableton-agent]` section to `~/.codex/config.toml`.
 
 ## 3. Windows Audio Output Modes for `listen_and_analyze`
 

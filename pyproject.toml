@@ -36,7 +36,7 @@ packages = ["src/ableton_agent"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "remote_script/AbletonAgent" = "ableton_agent/_bundled/remote_script/AbletonAgent"
-"plugins/ableton-producer" = "ableton_agent/_bundled/plugins/ableton-producer"
+"plugins/ableton-agent" = "ableton_agent/_bundled/plugins/ableton-agent"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

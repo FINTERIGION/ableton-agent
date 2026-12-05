@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "ableton-producer-daw": {
+    "ableton-agent": {
       "command": "uv",
       "args": [
         "run",

@@ -25,7 +25,7 @@ uv run ableton-agent install --all
 uv run ableton-agent doctor
 ```
 
-## Multi-Host Setup (Codex / Claude Desktop / Claude Code)
+## MCP Setup (Codex / Claude Desktop / Claude Code)
 
 ```powershell
 uv run ableton-agent hosts-config

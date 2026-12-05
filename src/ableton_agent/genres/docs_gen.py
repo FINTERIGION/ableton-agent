@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ableton_agent import PLUGIN_NAME
 from ableton_agent.genres.registry import GenreSpec, load_genre_registry
 
 _PLAYBOOK_ORDER: tuple[str, ...] = (
@@ -122,7 +123,7 @@ def render_genre_playbook_md(g: GenreSpec) -> str:
 def sync_genre_docs(repo_root: Path, *, check_only: bool = False) -> tuple[bool, list[str]]:
     """Generate or verify all genre playbooks and mixing-targets.md against built-in YAML."""
     reg = load_genre_registry(include_user_dirs=False)
-    refs_dir = repo_root / "plugins" / "ableton-producer" / "skills" / "ableton-producer" / "references"
+    refs_dir = repo_root / "plugins" / PLUGIN_NAME / "skills" / PLUGIN_NAME / "references"
     genres_dir = refs_dir / "genres"
 
     targets: dict[Path, str] = {

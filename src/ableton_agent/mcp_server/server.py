@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 
+from ableton_agent import MCP_SERVER_NAME
 from ableton_agent.browser_index.store import BrowserIndexStore
 from ableton_agent.client import AbletonClient
 from ableton_agent.config import RuntimeConfig
@@ -30,7 +31,7 @@ def create_mcp_server(
     """Build and wire the MCPServer with all 39 DAW tools and 6 Producer prompts."""
     ctx = ServiceContext.create(config=config, client=client, store=store)
     mcp = MCPServer(
-        name="ableton-producer-daw",
+        name=MCP_SERVER_NAME,
         instructions=(
             "Ableton Live 12.1+ AI Music Producer MCP Server (v0.3, 39 tools, user-editable YAML genres). "
             "Start with get_project_overview() + project_memory(action='get') (and get_musical_context() for existing sets). "

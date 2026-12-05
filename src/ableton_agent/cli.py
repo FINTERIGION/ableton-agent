@@ -9,7 +9,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from ableton_agent import PLUGIN_NAME, SCRIPT_NAME, __version__
+from ableton_agent import MCP_SERVER_NAME, PLUGIN_NAME, SCRIPT_NAME, __version__
 from ableton_agent.audio.capture import AudioCaptureError, list_loopback_devices
 from ableton_agent.browser_index.store import BrowserIndexStore
 from ableton_agent.client import AbletonClient
@@ -328,11 +328,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_hosts = sub.add_parser("hosts-config", help="Print MCP config snippets for Claude Desktop, Claude Code, and Codex")
     p_hosts.set_defaults(func=_cmd_hosts_config)
 
-    p_reload = sub.add_parser("reload-mcp", help="Hot-reload the ableton-producer MCP server inside Antigravity")
+    p_reload = sub.add_parser("reload-mcp", help="Hot-reload the ableton-agent MCP server inside Antigravity")
     p_reload.add_argument(
         "--server-name",
         type=str,
-        default=f"{PLUGIN_NAME}_ableton-producer-daw",
+        default=f"{PLUGIN_NAME}_{MCP_SERVER_NAME}",
         help="Namespaced Antigravity MCP server name",
     )
     p_reload.set_defaults(func=_cmd_reload_mcp)

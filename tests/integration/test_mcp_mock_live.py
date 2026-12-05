@@ -1023,8 +1023,8 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
         assert auto_auto_len["ok"] is True and auto_auto_len["steps_inserted"] == 128
 
         # 8. Verify all 10 genre playbooks bundle cleanly via install_antigravity_plugin
-        plugin_dest = install_antigravity_plugin(target_dir=tmp_path / "ableton-producer")
-        genres_dir = plugin_dest / "skills" / "ableton-producer" / "references" / "genres"
+        plugin_dest = install_antigravity_plugin(target_dir=tmp_path / "ableton-agent")
+        genres_dir = plugin_dest / "skills" / "ableton-agent" / "references" / "genres"
         expected_playbooks = {
             "ambient.md",
             "chillstep.md",

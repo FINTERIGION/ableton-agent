@@ -1,6 +1,6 @@
 {
-  "name": "ableton-producer",
-  "displayName": "Ableton Live 12 AI Producer",
+  "name": "ableton-agent",
+  "displayName": "Ableton Live Agent",
   "version": "0.3.0",
   "description": "AI music producer & mix engineer for Ableton Live 12 Suite across 10+ genres (user-editable YAML) with Viterbi voice-leading, motif/bassline/phrased-drum engines, A/B/C sketch workflows, true sidechain, stem masking diagnostics, reference matching, closed-loop mastering, and specialist subagents.",
   "author": "Yuchao Feng",

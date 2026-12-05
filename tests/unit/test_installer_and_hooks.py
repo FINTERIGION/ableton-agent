@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+from ableton_agent import MCP_SERVER_NAME, PLUGIN_NAME
 from ableton_agent.config import RuntimeConfig, load_config
 from ableton_agent.installer.ableton_paths import parse_user_library_from_cfg
-from ableton_agent.installer.hosts import install_antigravity_plugin
+from ableton_agent.installer.hosts import install_antigravity_plugin, render_multi_host_configs
 from ableton_agent.installer.remote_script import check_remote_script_sync, deploy_remote_script
+from ableton_agent.mcp_server.server import create_mcp_server
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GUARD_SCRIPT = REPO_ROOT / "plugins" / "ableton-producer" / "hooks" / "guard.py"
+GUARD_SCRIPT = REPO_ROOT / "plugins" / PLUGIN_NAME / "hooks" / "guard.py"
 
 
 def test_parse_library_cfg_xml(tmp_path):
@@ -72,16 +76,43 @@ def test_deploy_and_verify_remote_script(tmp_path):
 
 
 def test_install_antigravity_plugin_stamps_python_paths(tmp_path):
-    dest = install_antigravity_plugin(target_dir=tmp_path / "ableton-producer")
+    dest = install_antigravity_plugin(target_dir=tmp_path / PLUGIN_NAME)
     assert (dest / "plugin.json").is_file()
     assert (dest / "rules" / "AGENTS.md").is_file()
-    assert (dest / "skills" / "ableton-producer" / "SKILL.md").is_file()
+    assert (dest / "skills" / PLUGIN_NAME / "SKILL.md").is_file()
 
     mcp_cfg = json.loads((dest / "mcp_config.json").read_text(encoding="utf-8"))
-    srv = mcp_cfg["mcpServers"]["ableton-producer-daw"]
+    srv = mcp_cfg["mcpServers"][MCP_SERVER_NAME]
     assert Path(srv["command"]).name.lower().startswith("python")
     assert srv["args"] == ["-m", "ableton_agent.mcp_server.server"]
     assert srv["env"]["ABLETON_DATA_DIR"] == "${PLUGIN_DATA}"
+
+
+def test_mcp_tool_names_fit_antigravity_64_char_limit(tmp_path):
+    """Ensure every registered MCP tool fits Antigravity's ^[a-zA-Z0-9_-]{1,64}$ full-name rule."""
+    plugin_mcp_cfg = json.loads(
+        (REPO_ROOT / "plugins" / PLUGIN_NAME / "mcp_config.json").read_text(encoding="utf-8")
+    )
+    assert list(plugin_mcp_cfg["mcpServers"].keys()) == [MCP_SERVER_NAME]
+
+    multi = render_multi_host_configs()
+    assert MCP_SERVER_NAME in multi["claude_desktop_json"]["mcpServers"]
+    assert f"claude mcp add {MCP_SERVER_NAME} -- " in multi["claude_code_cli"]
+    assert f"[mcp_servers.{MCP_SERVER_NAME}]" in multi["codex_toml"]
+
+    cfg = RuntimeConfig(host="127.0.0.1", port=9877, default_timeout_sec=5.0, data_dir=tmp_path)
+    mcp, _ = create_mcp_server(config=cfg)
+    tools = asyncio.run(mcp.list_tools())
+    tool_names = {t.name for t in tools}
+    assert {"create_sketch_variations", "calibrate_master_loudness", "analyze_arrangement_energy"} <= tool_names
+
+    pattern = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+    violations = []
+    for name in sorted(tool_names):
+        full_name = f"mcp_{PLUGIN_NAME}_{MCP_SERVER_NAME}_{name}"
+        if not pattern.match(full_name):
+            violations.append(f"{full_name} (len={len(full_name)})")
+    assert not violations, f"Antigravity MCP tool names exceed 64-char/regex limit: {violations}"
 
 
 def test_pre_tool_use_guard_hook_subprocess():
@@ -96,19 +127,19 @@ def test_pre_tool_use_guard_hook_subprocess():
         return json.loads(proc.stdout.strip())
 
     # Destructive delete_track -> ask
-    r1 = _run_guard({"toolCall": {"name": "ableton-producer-daw__delete_track", "args": {"track_ref": 1}}})
+    r1 = _run_guard({"toolCall": {"name": f"{MCP_SERVER_NAME}__delete_track", "args": {"track_ref": 1}}})
     assert r1["decision"] == "ask"
 
     # batch_arrange with overwrite=True -> ask
-    r2 = _run_guard({"toolCall": {"name": "ableton-producer-daw__batch_arrange", "args": {"overwrite": True}}})
+    r2 = _run_guard({"toolCall": {"name": f"{MCP_SERVER_NAME}__batch_arrange", "args": {"overwrite": True}}})
     assert r2["decision"] == "ask"
 
     # batch_arrange with overwrite=False -> allow
-    r3 = _run_guard({"toolCall": {"name": "ableton-producer-daw__batch_arrange", "args": {"overwrite": False}}})
+    r3 = _run_guard({"toolCall": {"name": f"{MCP_SERVER_NAME}__batch_arrange", "args": {"overwrite": False}}})
     assert r3["decision"] == "allow"
 
     # Non-destructive write_midi_clip -> allow
-    r4 = _run_guard({"toolCall": {"name": "ableton-producer-daw__write_midi_clip", "args": {"track_ref": 0}}})
+    r4 = _run_guard({"toolCall": {"name": f"{MCP_SERVER_NAME}__write_midi_clip", "args": {"track_ref": 0}}})
     assert r4["decision"] == "allow"
 
     # Antigravity lazy MCP wrapper (call_mcp_tool with PascalCase ToolName & nested Arguments)
@@ -117,7 +148,7 @@ def test_pre_tool_use_guard_hook_subprocess():
             "toolCall": {
                 "name": "call_mcp_tool",
                 "args": {
-                    "ServerName": "ableton-producer_ableton-producer-daw",
+                    "ServerName": f"{PLUGIN_NAME}_{MCP_SERVER_NAME}",
                     "ToolName": "delete_track",
                     "Arguments": {"track_ref": "Bass"},
                 },
@@ -131,7 +162,7 @@ def test_pre_tool_use_guard_hook_subprocess():
             "toolCall": {
                 "name": "call_mcp_tool",
                 "args": {
-                    "ServerName": "ableton-producer_ableton-producer-daw",
+                    "ServerName": f"{PLUGIN_NAME}_{MCP_SERVER_NAME}",
                     "ToolName": "batch_arrange",
                     "Arguments": {"overwrite": True, "sections": []},
                 },
@@ -145,7 +176,7 @@ def test_pre_tool_use_guard_hook_subprocess():
             "toolCall": {
                 "name": "call_mcp_tool",
                 "args": {
-                    "ServerName": "ableton-producer_ableton-producer-daw",
+                    "ServerName": f"{PLUGIN_NAME}_{MCP_SERVER_NAME}",
                     "ToolName": "batch_arrange",
                     "Arguments": {"overwrite": False, "sections": []},
                 },

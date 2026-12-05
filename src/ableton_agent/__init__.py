@@ -3,4 +3,5 @@
 __version__ = "0.3.0"
 PROTOCOL_VERSION = 1
 SCRIPT_NAME = "AbletonAgent"
-PLUGIN_NAME = "ableton-producer"
+PLUGIN_NAME = "ableton-agent"
+MCP_SERVER_NAME = "ableton-agent"
