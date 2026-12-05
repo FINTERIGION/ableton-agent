@@ -1,0 +1,38 @@
+key: general
+name: General Streaming
+slug: general
+category: General
+aliases: [pop, electronic, streaming, default]
+bpm_range: [90, 130]
+bpm_sweet_spot: 118
+bpm_note: "4/4 time"
+recommended_keys: ["F Minor", "C Major", "A Minor", "G Major"]
+progressions:
+  - {name: "Classic Minor i-VI-III-VII", degrees: [0, 5, 2, 6], weight: 1.2, extensions: "9th"}
+  - {name: "Pop I-V-vi-IV", degrees: [0, 4, 5, 3], weight: 1.2, extensions: "7th"}
+  - {name: "Jazz ii-V-I-vi", degrees: [1, 4, 0, 5], weight: 1.0, extensions: "9th"}
+  - {name: "Uplifting vi-IV-I-V", degrees: [5, 3, 0, 4], weight: 1.0, extensions: "9th"}
+sketch:
+  bpm: 118
+  root: "F"
+  scale: "Minor"
+  drum_pattern: "four_on_floor_drums"
+  drum_params: {style: "deep_house"}
+  chord_rhythm: "sustain"
+  voicing_styles: ["lush", "drop2", "wide"]
+  bass_pockets: ["lock_kick", "avoid_kick", "syncopated"]
+  bass_style: "sub_808"
+  humanize_drums: "subtle"
+  humanize_keys: "subtle"
+acoustic_targets:
+  lufs_min: -15.0
+  lufs_max: -9.0
+  true_peak_max: -1.0
+  crest_min: 6.0
+  sub_max_pct: 28.0
+  bass_min_pct: 16.0
+  bass_max_pct: 48.0
+  low_mid_max_pct: 34.0
+  high_min_pct: 3.0
+  high_max_pct: 25.0
+  spectral_tilt_target: -3.5

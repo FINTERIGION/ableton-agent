@@ -1,0 +1,41 @@
+# Creative Constraint Cards (users can add custom cards in user/workspace `constraints.yaml`)
+cards:
+  - id: three_note_hook
+    title: "3-Note Motif Limit"
+    description: "Restrict the top motif to only 3 pitch classes for a hypnotic, instantly singable hook."
+    motif_overrides:
+      max_unique_pcs: 3
+      density: 0.42
+  - id: borrowed_modal_color
+    title: "Modal Interchange Surprise"
+    description: "Introduce tasteful borrowed chords (color=0.55) for unexpected emotional lift on turnarounds."
+    harmony_overrides:
+      color: 0.55
+  - id: offbeat_bass_pocket
+    title: "Offbeat Bass Pocket"
+    description: "Keep bass out of the kick's way (avoid_kick pocket) for elastic, club-ready bounce."
+    bass_overrides:
+      pocket: avoid_kick
+      style: funk_walk
+  - id: velvet_drop2
+    title: "Velvet Drop-2 Voicings"
+    description: "Use compact Drop-2 chord voicings and sparse call-and-response melody for extra mix headroom."
+    harmony_overrides:
+      voicing_style: drop2
+    motif_overrides:
+      contour: call_response
+      density: 0.35
+  - id: beat4_breath
+    title: "Beat-4 Phrase Dropout"
+    description: "Drop drums cleanly on the final beat of every phrase with a sharp rimshot pickup."
+    drum_overrides:
+      fill_style: beat4_dropout
+  - id: pedal_tension
+    title: "Pedal Point Tension"
+    description: "Pair lush upper chord changes with a grounded bass pocket and wave-contour melody."
+    harmony_overrides:
+      voicing_style: lush
+      color: 0.35
+    motif_overrides:
+      contour: wave
+      density: 0.45

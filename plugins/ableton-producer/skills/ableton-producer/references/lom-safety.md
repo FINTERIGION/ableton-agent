@@ -3,11 +3,14 @@
 ## Dual-Track Semantic Mixing (`apply_semantic_chain`)
 `apply_semantic_chain(track_ref, chain_type, controls)` works **out of the box with zero manual `.adg` setup**:
 - **Track A (Priority)**: If `AI_ChannelStrip.adg`, `AI_PumpDuck.adg`, `AI_OTTPolish.adg`, or `AI_MasterChain.adg` exists on the track or in User Library, it loads and maps directly to the Rack's named Macros.
-- **Track B (Automatic Native Fallback)**: If no `.adg` exists, it automatically assembles and controls Live 12 Suite native devices idempotently (with `[AI:*]` prefix isolation so stacking `channel_strip` + `ott_polish` on the same track never hijacks each other's `EQ Eight` or `Utility`):
+- **Track B (Automatic Native Fallback)**: If no `.adg` exists, it automatically assembles and controls Live 12 Suite native devices idempotently (with `[AI:*]` prefix isolation so stacking chains on the same track never hijacks each other's `EQ Eight` or `Utility`):
   - `channel_strip` → `EQ Eight` + `Compressor` + `Saturator` + `Utility`
-  - `pump_duck` → `Auto Pan` (mono amplitude ducking with inverted sawtooth synced to `1/2`, `1/4`, `1/8`, or `1/16`, cleanly replacing restricted LOM sidechain routing)
-  - `ott_polish` → `Multiband Dynamics` (programmed directly with authentic OTT 3-band upward/downward compression curve, `Amount`, and `Time Scaling`) + `EQ Eight` (post-OTT `low_cut_hz` & `high_tame_db`) + `Utility` (`output_db`)
-  - `master_chain` → `Glue Compressor` + `EQ Eight` + `Limiter` (enforces `ceiling_db <= -1.0`)
+  - `sidechain_duck` → Live 11.2.10+/12 `Compressor` with true LOM sidechain audio routing (`input_routing_type` + `input_routing_channel` + BPM-synced release); automatically falls back to `pump_duck` (`Auto Pan`) on unsupported builds
+  - `pump_duck` → `Auto Pan` (mono amplitude ducking with inverted sawtooth synced to `1/2`, `1/4`, `1/8`, or `1/16`, with per-slot `active_slots`/`bypass_slots` automation)
+  - `ott_polish` → `Multiband Dynamics` (authentic OTT 3-band upward/downward compression curve, `Amount`, `Time Scaling`) + `EQ Eight` (`low_cut_hz` & `high_tame_db`) + `Utility` (`output_db`)
+  - `space_send` → pre-filtered `EQ Eight` (`250 Hz–8 kHz`) + BPM-synced pre-delay `Hybrid Reverb` (or `Echo`) on Return tracks + batch `source_sends`
+  - `bus_glue` → `Glue Compressor` + `EQ Eight` + `Saturator` on Audio Bus tracks + automatic `source_tracks` output routing & `monitor_state="in"`
+  - `master_chain` → `Glue Compressor` + `EQ Eight` + `Limiter` (enforces `ceiling_db <= -1.0`; pairs with `calibrate_master_loudness`)
 
 ## Known Live 12 LOM Guardrails
 1. **Session vs Arrangement Playback & Verified Seek**:

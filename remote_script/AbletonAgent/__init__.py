@@ -1,6 +1,6 @@
 """AbletonAgent — Modular Python 3.11 Remote Script for Ableton Live 12.1+."""
 
-SCRIPT_VERSION = "0.2.2"
+SCRIPT_VERSION = "0.3.0"
 PROTOCOL_VERSION = 1
 
 

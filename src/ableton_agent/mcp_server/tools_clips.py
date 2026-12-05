@@ -7,13 +7,19 @@ from typing import Any
 
 from ableton_agent.mcp_server.context import MCPServer, ServiceContext, run_tool
 from ableton_agent.music.automation import generate_automation_template
+from ableton_agent.music.harmony import detect_chords_from_notes
 from ableton_agent.music.humanize import apply_humanize
-from ableton_agent.music.patterns import DRUM_PATTERN_TYPES, generate_pattern
+from ableton_agent.music.patterns import (
+    DRUM_PATTERN_TYPES,
+    generate_pattern,
+    infer_drum_map_from_pads,
+)
 from ableton_agent.music.scales import apply_scale_lock
 from ableton_agent.music.units import (
     bar_to_beat,
     bars_to_beats,
     beat_to_bar,
+    beats_per_bar,
     normalize_note_input,
     parse_pitch,
     pitch_to_name,
@@ -359,18 +365,20 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         root_note: int | str | None = None,
         scale_name: str | None = None,
         humanize: str | dict[str, Any] | None = None,
+        seed: int | str | None = "auto",
+        genre: str | None = None,
+        drum_track_ref: int | str | None = None,
+        chord_track_ref: int | str | None = None,
+        source_slot_index: int = 0,
     ) -> str:
-        """Generate deterministic electronic MIDI patterns & voicings and write into a Live clip.
-        Automatically calls get_drum_pads() for drum patterns so Kick/Snare/Hat pitches match the loaded Drum Rack
-        (and skips absent optional crash/perc pads rather than hitting unrelated GM FX pads).
+        """Generate musical MIDI patterns & voicings into a Live clip (auto-maps Drum Rack pads and derives project-scoped seeds).
         pattern_type:
-          - Drum: 'halftime_drums', 'trap_hats', 'buildup_snare_roll' (supports snare_pitch, pitch_ramp_semitones,
-            pre_drop_gap_beats; auto-defaults to MIDI 60 — standard C4 / Ableton Live UI C3 — on standalone Simpler/Sampler tracks),
-            'four_on_floor_drums', 'ukg_2step_drums', 'dnb_break_drums'
-          - Melodic: 'supersaw_chords' (supports pre_drop_gap_beats), 'arpeggio' (supports pre_drop_gap_beats),
-            'riser' (styles: sustained_sweep|octave_riser|scale_climb|chromatic_climb; on Session clips with
-            auto_sweep=True automatically writes pitch climb, filter brightness sweep, and fader-safe volume swell)
-        mode: 'replace' (default) or 'append' (layer trap_hats / snare fills onto an existing drum clip).
+          - Drum: 'halftime_drums', 'boombap_drums', 'four_on_floor_drums', 'ukg_2step_drums',
+            'dnb_break_drums', 'trap_hats', 'buildup_snare_roll'
+          - Melodic: 'chords'|'supersaw_chords' (Viterbi voice-led), 'motif' (A-A'-B-A'' development),
+            'bassline' (kick-pocket aware), 'arpeggio', 'riser', 'ear_candy'
+        Optional: pass `genre` for idiom defaults, `drum_track_ref` (for bassline kick-locking), or `chord_track_ref`
+        (to extract chord progression from an existing clip at `source_slot_index`).
         """
 
         def _op():
@@ -387,6 +395,86 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             warnings: list[str] = []
             eff_params: dict[str, Any] = dict(params or {})
             track_detail: dict[str, Any] | None = None
+
+            # Derive project+slot-scoped seed when seed='auto' (unless explicitly supplied in params)
+            if "seed" in eff_params and eff_params["seed"] is not None:
+                resolved_seed = int(eff_params["seed"])
+            elif seed is None or (isinstance(seed, str) and seed.strip().lower() == "auto"):
+                slot_key = (
+                    int(target_norm.get("slot_index", 0))
+                    if target_norm.get("view") == "session"
+                    else int(round(float(target_norm.get("start_beat", 0.0))))
+                )
+                resolved_seed = ctx.derive_seed(track_ref=track_ref, slot_index=slot_key, salt=ptype)
+            else:
+                resolved_seed = int(seed)
+            eff_params["seed"] = resolved_seed
+            if genre is not None and "genre" not in eff_params:
+                eff_params["genre"] = genre
+
+            # Optional cross-track awareness: lock bassline to an existing Drums clip's kick onsets
+            if ptype == "bassline" and drum_track_ref is not None and "kick_beats" not in eff_params:
+                try:
+                    d_pads_res = ctx.client.send_command(
+                        "get_drum_pads", {"track_ref": drum_track_ref}, timeout_sec=8.0
+                    )
+                    d_map, _ = infer_drum_map_from_pads(list(d_pads_res.get("pads") or []))
+                except Exception:
+                    d_map, _ = infer_drum_map_from_pads(None)
+                try:
+                    d_notes_res = ctx.client.send_command(
+                        "read_clip_notes",
+                        {
+                            "track_ref": drum_track_ref,
+                            "clip_target": {"view": "session", "slot_index": int(source_slot_index)},
+                        },
+                        timeout_sec=8.0,
+                    )
+                    kick_p = d_map["kick"]
+                    k_beats = sorted(
+                        {
+                            round(float(n["start_time"]), 4)
+                            for n in (d_notes_res.get("notes") or [])
+                            if int(n["pitch"]) == kick_p
+                        }
+                    )
+                    if k_beats:
+                        eff_params["kick_beats"] = k_beats
+                except Exception as exc:
+                    warnings.append(f"Could not read kick beats from {drum_track_ref!r}: {exc}")
+
+            # Optional cross-track awareness: extract chords from an existing Chords clip
+            if (
+                ptype in ("motif", "bassline", "arpeggio")
+                and chord_track_ref is not None
+                and "chords" not in eff_params
+            ):
+                try:
+                    c_notes_res = ctx.client.send_command(
+                        "read_clip_notes",
+                        {
+                            "track_ref": chord_track_ref,
+                            "clip_target": {"view": "session", "slot_index": int(source_slot_index)},
+                        },
+                        timeout_sec=8.0,
+                    )
+                    bpb = beats_per_bar(song_info.sig_num, song_info.sig_den)
+                    detected = detect_chords_from_notes(
+                        list(c_notes_res.get("notes") or []),
+                        bpb=bpb,
+                        length_bars=length_bars,
+                    )
+                    if detected:
+                        eff_params["chords"] = [
+                            {
+                                "name": seg["chord"]["symbol"],
+                                "pitches": seg["chord"]["pitches"],
+                                "bars": max(0.25, (seg["end_beat"] - seg["start_beat"]) / bpb),
+                            }
+                            for seg in detected
+                        ]
+                except Exception as exc:
+                    warnings.append(f"Could not detect chords from {chord_track_ref!r}: {exc}")
 
             if ptype in DRUM_PATTERN_TYPES:
                 try:
@@ -460,25 +548,22 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     mode=scale_lock,
                 )
 
-            # Propagate real Drum Rack snare/hat pitches into humanize so non-GM kits get accurate layback & hat accents
+            # Propagate real Drum Rack snare/hat pitches and resolved seed into humanize
             eff_humanize = humanize
-            if generated["is_drum"] and humanize is not None:
+            if humanize is not None:
+                if isinstance(humanize, str) and humanize.strip().lower() != "off":
+                    eff_humanize = {"preset": humanize.strip().lower(), "seed": resolved_seed}
+                elif isinstance(humanize, dict):
+                    eff_humanize = dict(humanize)
+                    eff_humanize.setdefault("seed", resolved_seed)
+            if generated["is_drum"] and isinstance(eff_humanize, dict):
                 dmap = generated.get("drum_map_used") or {}
                 snare_ps = tuple(sorted({int(dmap[r]) for r in ("snare", "clap", "rim") if r in dmap}))
                 hat_ps = tuple(sorted({int(dmap[r]) for r in ("closed_hat", "open_hat") if r in dmap}))
-                if snare_ps or hat_ps:
-                    if isinstance(humanize, str) and humanize.strip().lower() != "off":
-                        eff_humanize = {"preset": humanize.strip().lower()}
-                        if snare_ps:
-                            eff_humanize["snare_pitches"] = list(snare_ps)
-                        if hat_ps:
-                            eff_humanize["hat_pitches"] = list(hat_ps)
-                    elif isinstance(humanize, dict):
-                        eff_humanize = dict(humanize)
-                        if snare_ps and "snare_pitches" not in eff_humanize:
-                            eff_humanize["snare_pitches"] = list(snare_ps)
-                        if hat_ps and "hat_pitches" not in eff_humanize:
-                            eff_humanize["hat_pitches"] = list(hat_ps)
+                if snare_ps and "snare_pitches" not in eff_humanize:
+                    eff_humanize["snare_pitches"] = list(snare_ps)
+                if hat_ps and "hat_pitches" not in eff_humanize:
+                    eff_humanize["hat_pitches"] = list(hat_ps)
 
             final_notes = apply_humanize(
                 notes,
@@ -724,6 +809,7 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
 
             res["pattern_type"] = ptype
             res["pattern_metadata"] = generated.get("metadata", {})
+            res["seed_used"] = resolved_seed
             res["length_bars"] = length_bars
             res["scale_lock_mode"] = eff_scale_lock
             if generated["is_drum"]:

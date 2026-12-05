@@ -41,6 +41,8 @@ def handle_get_script_info(ctx, params):
             "return_and_master_devices": True,
             "synced_arrangement_transport": True,
             "device_reorder_and_delete": True,
+            "device_sidechain_routing": True,
+            "musical_context_snapshot": True,
             "clip_duplication_and_partial_edit": True,
         },
     }

@@ -13,7 +13,14 @@ from ableton_agent import PLUGIN_NAME, SCRIPT_NAME, __version__
 from ableton_agent.audio.capture import AudioCaptureError, list_loopback_devices
 from ableton_agent.browser_index.store import BrowserIndexStore
 from ableton_agent.client import AbletonClient
-from ableton_agent.config import load_config
+from ableton_agent.config import find_repo_root, load_config
+from ableton_agent.genres.docs_gen import sync_genre_docs
+from ableton_agent.genres.registry import (
+    BUILTIN_GENRES_DIR,
+    get_genre_registry,
+    render_custom_genre_template,
+    resolve_user_genres_dir,
+)
 from ableton_agent.installer.ableton_paths import resolve_ableton_environment
 from ableton_agent.installer.hosts import (
     antigravity_global_plugin_dir,
@@ -219,6 +226,79 @@ def _cmd_serve(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync_docs(args: argparse.Namespace) -> int:
+    repo_root = find_repo_root()
+    if repo_root is None:
+        print("[ERR] sync-docs must be run from a source checkout.", file=sys.stderr)
+        return 2
+    in_sync, changed = sync_genre_docs(repo_root, check_only=args.check)
+    if args.check:
+        if in_sync:
+            print("[OK] All genre playbooks & mixing-targets.md match YAML source of truth.")
+            return 0
+        print(f"[FAIL] Out-of-sync docs ({len(changed)}): {', '.join(changed)}", file=sys.stderr)
+        return 1
+    if changed:
+        print(f"[OK] Regenerated {len(changed)} doc(s): {', '.join(changed)}")
+    else:
+        print("[OK] Genre docs already up to date.")
+    return 0
+
+
+def _cmd_genres(args: argparse.Namespace) -> int:
+    sub = args.genres_action
+    user_dir = resolve_user_genres_dir()
+
+    if sub == "path":
+        print(f"Built-in genres : {BUILTIN_GENRES_DIR}")
+        print(f"User overrides  : {user_dir}")
+        print(f"Workspace local : {Path.cwd() / '.ableton-agent' / 'genres'}")
+        return 0
+
+    if sub == "list":
+        reg = get_genre_registry()
+        for key in reg.list_keys(include_general=True):
+            g = reg.genres[key]
+            print(
+                f"{g.key:<16} {g.name:<28} BPM {int(g.bpm_range[0])}-{int(g.bpm_range[1])} "
+                f"[{g.source_layer}]"
+            )
+        print(f"\nCustom/override directory: {user_dir}")
+        return 0
+
+    if sub == "scaffold":
+        key = str(args.key).strip().lower().replace("-", "_").replace(" ", "_")
+        target_dir = Path(args.dir).expanduser() if args.dir else user_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / f"{key}.yaml"
+        if dest.exists() and not args.force:
+            print(f"[ERR] {dest} already exists (pass --force to overwrite).", file=sys.stderr)
+            return 1
+        dest.write_text(render_custom_genre_template(key), encoding="utf-8")
+        print(f"[OK] Created custom genre template -> {dest}")
+        print("     Edit freely; ableton-agent reloads user YAML changes automatically.")
+        return 0
+
+    if sub == "copy":
+        key = str(args.key).strip().lower().replace("-", "_").replace(" ", "_")
+        src = BUILTIN_GENRES_DIR / f"{key}.yaml"
+        if not src.is_file():
+            print(f"[ERR] Built-in genre YAML not found: {key!r}", file=sys.stderr)
+            return 1
+        target_dir = Path(args.dir).expanduser() if args.dir else user_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / f"{key}.yaml"
+        if dest.exists() and not args.force:
+            print(f"[ERR] {dest} already exists (pass --force to overwrite).", file=sys.stderr)
+            return 1
+        dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"[OK] Copied built-in genre '{key}' -> {dest}")
+        print("     Customize any fields (partial overrides also work); changes apply automatically.")
+        return 0
+
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ableton-agent",
@@ -259,6 +339,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_serve = sub.add_parser("serve", help="Run the FastMCP stdio server directly")
     p_serve.set_defaults(func=_cmd_serve)
+
+    p_sync = sub.add_parser("sync-docs", help="Regenerate or verify genre markdown playbooks from YAML")
+    p_sync.add_argument("--check", action="store_true", help="Exit non-zero if docs are out of sync")
+    p_sync.set_defaults(func=_cmd_sync_docs)
+
+    p_gen = sub.add_parser("genres", help="List, locate, copy, or scaffold user-editable genre YAML files")
+    gen_sub = p_gen.add_subparsers(dest="genres_action", required=True)
+    gen_sub.add_parser("list", help="List all active built-in and custom genres")
+    gen_sub.add_parser("path", help="Show genre YAML search directories")
+    p_scaf = gen_sub.add_parser("scaffold", help="Create a starter custom genre YAML file")
+    p_scaf.add_argument("key", help="Genre key (e.g. hyperpop, afrobeats)")
+    p_scaf.add_argument("--dir", type=str, default=None, help="Target directory (defaults to user genres dir)")
+    p_scaf.add_argument("--force", action="store_true", help="Overwrite if file already exists")
+    p_copy = gen_sub.add_parser("copy", help="Copy a built-in genre YAML to user dir for customization")
+    p_copy.add_argument("key", help="Built-in genre key (e.g. lofi_hiphop, chillstep)")
+    p_copy.add_argument("--dir", type=str, default=None, help="Target directory (defaults to user genres dir)")
+    p_copy.add_argument("--force", action="store_true", help="Overwrite if file already exists")
+    p_gen.set_defaults(func=_cmd_genres)
 
     return parser
 

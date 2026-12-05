@@ -1,0 +1,63 @@
+key: chillstep
+name: Chillstep
+slug: chillstep
+category: Chill / 氛围
+aliases: [chill_step, chill_dubstep]
+bpm_range: [130, 145]
+bpm_sweet_spot: 140
+bpm_note: "Half-Time 4/4 (feels like 70 BPM)"
+recommended_keys: ["F Minor", "D Minor", "C Minor", "A Minor", "G Dorian"]
+typical_structure:
+  - "`Atmosphere Intro` (Bars 1–17, 16 bars): Ethereal pad + piano/pluck motif + vinyl/rain texture (`filter_sweep` opening)"
+  - "`Build-Up` (Bars 17–25, 8 bars): Soft snare roll (`buildup_snare_roll` low velocity) + gentle `riser_sweep`"
+  - "`Drop 1 (Chill)` (Bars 25–41, 16 bars): Half-Time drums + deep warm sub/slow sine Wobble + lush chords + glassy pluck/vocal chop"
+  - "`Breakdown` (Bars 41–57, 16 bars): Strip kick/sub, piano/pad call-and-response + atmospheric echo"
+  - "`Drop 2` (Bars 57–73, 16 bars): Full Half-Time groove + upper octave arp layer"
+  - "`Outro` (Bars 73–81, 8 bars): Fade drums & sub, resolve on warm pad tail"
+production_tips:
+  - "Half-time groove: `generate_pattern_clip(pattern_type='halftime_drums', params={'style': 'chillstep', 'hat_rate': '1/8'}, humanize='chillstep_lush')`."
+  - "Lush emotional pads: `pattern_type='chords'`, `rhythm='chillstep_pad'`, `voicing_style='wide'`, plus `pattern_type='motif'` or glass `arpeggio`."
+  - "Sub & Soft Wobble: clean mono sine sub below `90 Hz` + filtered Reese/Wavetable mid-bass automated with slow sine `wobble` (`rate='1/2'`)."
+progressions:
+  - {name: "Ethereal i-VI-III-VII", degrees: [0, 5, 2, 6], weight: 1.4, extensions: "9th"}
+  - {name: "Floating VI-VII-i-v", degrees: [5, 6, 0, 4], weight: 1.2, extensions: "9th"}
+  - {name: "Dreamy i-III-VII-VI", degrees: [0, 2, 6, 5], weight: 1.1, extensions: "sus"}
+  - {name: "Melancholic iv-VI-i-VII", degrees: [3, 5, 0, 6], weight: 1.0, extensions: "9th"}
+  - {name: "Suspended i-v-VI-III", degrees: [0, 4, 5, 2], weight: 0.9, extensions: "sus"}
+sketch:
+  bpm: 140
+  root: "F"
+  scale: "Minor"
+  drum_pattern: "halftime_drums"
+  drum_params: {style: "chillstep", hat_rate: "1/8"}
+  chord_rhythm: "chillstep_pad"
+  voicing_styles: ["wide", "lush", "drop2"]
+  bass_pockets: ["reese_sustain", "lock_kick", "syncopated"]
+  bass_style: "reese"
+  humanize_drums: "chillstep_lush"
+  humanize_keys: "chillstep_lush"
+sound_keywords:
+  Drums: ["Chill", "Ambient Kit", "Vinyl Kit", "Electronic", "Trap", "808"]
+  Pads / Chords: ["Ethereal", "Warm Pad", "Atmospheric", "Choir", "Wavetable", "Meld"]
+  Plucks / Keys: ["Glass", "Pluck", "Felt Piano", "Electric", "Bell", "Vocal"]
+  Bass: ["Sub Bass", "Reese", "Warm Bass", "Analog Bass"]
+  Tone & Space: ["Auto Filter", "Hybrid Reverb", "Echo", "OTT", "Chorus-Ensemble"]
+headroom_guide: "Kick/Drums `-6 dB`, Sub Bass `-7 dB`, Mid Wobble/Reese `-11 dB`, Pads `-11 dB`, Pluck/Arp `-9 dB`, Texture `-17 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=32`, `warmth=25`, `punch=40`, `stereo_width=100`)"
+  - "`Sub Bass`: `channel_strip` (`low_cut_hz=28`, `warmth=20`, `stereo_width=0`)"
+  - "`Pads`: `channel_strip` (`low_cut_hz=150`, `warmth=25`, `presence=-1.5`, `stereo_width=130`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=35`) or `pump_duck(rate='1/2')`"
+  - "`Pluck / Arp`: `channel_strip` (`low_cut_hz=170`, `presence=0.5`, `stereo_width=115`) + light `ott_polish` (`amount=25`, `time='slow'`, `low_cut_hz=170`, `high_tame_db=-1.5`, `output_db=-2.0`)"
+  - "`Master`: `master_chain` (`glue=30`, `air=0.5`, `loudness=42`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -13.5
+  lufs_max: -9.5
+  true_peak_max: -1.0
+  crest_min: 7.0
+  sub_max_pct: 34.0
+  bass_min_pct: 20.0
+  bass_max_pct: 48.0
+  low_mid_max_pct: 30.0
+  high_min_pct: 4.0
+  high_max_pct: 20.0
+  spectral_tilt_target: -3.8

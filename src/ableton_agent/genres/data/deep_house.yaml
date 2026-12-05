@@ -1,0 +1,60 @@
+key: deep_house
+name: Deep House / Techno
+slug: deep-house
+category: 四拍舞曲 / 复古
+aliases: [melodic_house, house]
+bpm_range: [118, 126]
+bpm_sweet_spot: 122
+bpm_note: "4/4 time"
+recommended_keys: ["A Minor", "F Minor", "D Dorian", "G Minor", "C# Minor"]
+typical_structure:
+  - "`DJ Intro` (Bars 1–17, 16 bars): Kick + tight hat groove (16-bar DJ mix-in)"
+  - "`Groove Build` (Bars 17–33, 16 bars): Rolling bass + filtered chord stabs (`filter_sweep` opening)"
+  - "`Breakdown` (Bars 33–49, 16 bars): Drop kick, lush pad + melodic pluck + gentle `riser_sweep`"
+  - "`Main Drop / Peak` (Bars 49–81, 32 bars): Full 4/4 groove + rolling bass + open chords + counter-melody"
+  - "`DJ Outro` (Bars 81–97, 16 bars): Strip chords/lead down to kick + hat loop"
+production_tips:
+  - "Drums: `generate_pattern_clip(pattern_type='four_on_floor_drums', params={'style': 'deep_house'}, humanize='subtle')`."
+  - "Chords: minor 9th/11th warm stabs (`pattern_type='chords'`, `rhythm='house_stabs'`, `voicing_style='drop2'`)."
+  - "Bass: offbeat syncopated sub/organ bass dodging 4/4 kick transients (`pattern_type='bassline'`, `pocket='avoid_kick'`, `drum_track_ref='Drums'`)."
+progressions:
+  - {name: "Deep Vamp i-i-iv-v", degrees: [0, 0, 3, 4], weight: 1.3, extensions: "9th"}
+  - {name: "Soulful i-VI-iv-v", degrees: [0, 5, 3, 4], weight: 1.2, extensions: "9th"}
+  - {name: "Club Groove i-III-iv-v", degrees: [0, 2, 3, 4], weight: 1.0, extensions: "7th"}
+  - {name: "Hypnotic i-VII-VI-VII", degrees: [0, 6, 5, 6], weight: 1.1, extensions: "9th"}
+  - {name: "Dorian Lift i-IV-i-VII", degrees: [0, 3, 0, 6], weight: 1.0, extensions: "9th"}
+sketch:
+  bpm: 122
+  root: "A"
+  scale: "Minor"
+  drum_pattern: "four_on_floor_drums"
+  drum_params: {style: "deep_house"}
+  chord_rhythm: "house_stabs"
+  voicing_styles: ["drop2", "shell", "lush"]
+  bass_pockets: ["avoid_kick", "syncopated", "rolling_16th"]
+  bass_style: "funk_walk"
+  humanize_drums: "subtle"
+  humanize_keys: "jazzy_keys"
+sound_keywords:
+  Drums: ["House", "909", "808", "Deep House", "Tech House"]
+  Bass: ["Organ Bass", "Deep Bass", "Sub Bass", "Analog Bass", "FM Bass"]
+  Chords / Plucks: ["Electric", "House Chord", "Warm Pad", "Marimba", "Pluck"]
+  FX: ["Auto Pan", "Auto Filter", "Echo", "Hybrid Reverb", "Drum Buss"]
+headroom_guide: "Kick/Drums `-5.5 dB`, Bass `-7 dB`, Chords `-10 dB`, Pad `-13 dB`, Pluck/Lead `-9 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=30`, `warmth=25`, `punch=55`, `stereo_width=95`)"
+  - "`Bass`: `channel_strip` (`low_cut_hz=30`, `warmth=30`, `punch=35`, `stereo_width=0`)"
+  - "`Chords / Pads`: `channel_strip` (`low_cut_hz=150`, `warmth=25`, `stereo_width=125`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=55`)"
+  - "`Master`: `master_chain` (`glue=45`, `air=1.0`, `loudness=50`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -12.0
+  lufs_max: -7.5
+  true_peak_max: -1.0
+  crest_min: 5.5
+  sub_max_pct: 30.0
+  bass_min_pct: 22.0
+  bass_max_pct: 48.0
+  low_mid_max_pct: 28.0
+  high_min_pct: 5.0
+  high_max_pct: 24.0
+  spectral_tilt_target: -3.4

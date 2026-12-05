@@ -1,0 +1,64 @@
+key: future_bass
+name: Future Bass
+slug: future-bass
+category: 重低音 / Drop
+aliases: [futurebass]
+bpm_range: [135, 155]
+bpm_sweet_spot: 148
+bpm_note: "Half-Time 4/4"
+recommended_keys: ["F Major", "Eb Major", "C Minor", "Ab Major", "G Minor"]
+typical_structure:
+  - "`Intro` (Bars 1–9, 8 bars): Warm filtered pluck/piano + sparse vocal/bell motif"
+  - "`Verse` (Bars 9–25, 16 bars): Half-time rim/snap groove + warm 808 + emotional chords"
+  - "`Build-Up` (Bars 25–33, 8 bars): `buildup_snare_roll` (`pre_drop_gap_beats=0.5`) + `riser` + `riser_sweep` automation"
+  - "`Drop 1` (Bars 33–49, 16 bars): Punchy Half-Time drums + `trap_hats` + huge `supersaw_chords` + 808 sub + bright lead"
+  - "`Breakdown` (Bars 49–57, 8 bars): Strip drums, intimate piano/pad + call-and-response vocal chop"
+  - "`Build 2 & Drop 2` (Bars 57–81, 24 bars): Double-energy build + wider octave lead harmony"
+  - "`Outro` (Bars 81–89, 8 bars): Soft plucked chord cadence"
+production_tips:
+  - "Drums: `halftime_drums(style='future_bass')` + layer `trap_hats` via `mode='append'` + Build-Up `buildup_snare_roll(pre_drop_gap_beats=0.5)`."
+  - "Supersaw Stack: `generate_pattern_clip(pattern_type='supersaw_chords', params={'rhythm': 'future_bass_stabs', 'voicing_style': 'wide'}, scale_lock='snap')` + rhythmic `wobble` or `pump_envelope` LPF automation."
+  - "808 Sub: `pattern_type='bassline'` locked to drums (`drum_track_ref='Drums'`, `pocket='lock_kick'`)."
+progressions:
+  - {name: "Anthemic IV-V-iii-vi", degrees: [3, 4, 2, 5], weight: 1.5, extensions: "9th"}
+  - {name: "Euphoric VI-VII-i-III", degrees: [5, 6, 0, 2], weight: 1.3, extensions: "9th"}
+  - {name: "Pop Lift I-V-vi-IV", degrees: [0, 4, 5, 3], weight: 1.1, extensions: "9th"}
+  - {name: "Emotional vi-IV-I-V", degrees: [5, 3, 0, 4], weight: 1.2, extensions: "9th"}
+  - {name: "Lush ii-IV-I-V", degrees: [1, 3, 0, 4], weight: 0.9, extensions: "11th"}
+sketch:
+  bpm: 148
+  root: "F"
+  scale: "Major"
+  drum_pattern: "halftime_drums"
+  drum_params: {style: "future_bass", hat_rate: "1/8"}
+  chord_rhythm: "future_bass_stabs"
+  voicing_styles: ["wide", "lush", "wide"]
+  bass_pockets: ["lock_kick", "syncopated", "reese_sustain"]
+  bass_style: "sub_808"
+  humanize_drums: "halftime_heavy"
+  humanize_keys: "halftime_heavy"
+sound_keywords:
+  Drums: ["Trap", "808", "Future", "Hip Hop", "Electronic"]
+  Supersaw / Pads: ["Supersaw", "Wavetable", "Unison", "Bright Pad", "Saw", "Meld"]
+  808 / Sub: ["808 Bass", "Sub Bass", "Glide", "Hip Hop Bass"]
+  Lead / Pluck: ["Pluck", "Vocal", "Bell", "Choir", "Synth Lead"]
+  Polish FX: ["OTT", "Multiband Dynamics", "Roar", "Hybrid Reverb", "Auto Filter"]
+headroom_guide: "Drums `-5 dB`, 808 Sub `-6.5 dB`, Supersaw Chords `-9 dB`, Lead/Pluck `-8.5 dB`, Riser/FX `-12 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=32`, `warmth=30`, `punch=65`, `stereo_width=100`)"
+  - "`808 Sub`: `channel_strip` (`low_cut_hz=28`, `warmth=40`, `stereo_width=0`)"
+  - "`Supersaw Chords`: `channel_strip` (`low_cut_hz=150`, `presence=1.0`, `stereo_width=135`) + `ott_polish` (`amount=50`, `low_cut_hz=150`, `high_tame_db=-1.0`, `output_db=-2.5`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=60`)"
+  - "`Lead`: `ott_polish` (`amount=40`, `time='fast'`, `low_cut_hz=180`, `output_db=-2.0`)"
+  - "`Master`: `master_chain` (`glue=45`, `air=1.5`, `loudness=60`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -10.5
+  lufs_max: -6.0
+  true_peak_max: -1.0
+  crest_min: 5.0
+  sub_max_pct: 32.0
+  bass_min_pct: 18.0
+  bass_max_pct: 45.0
+  low_mid_max_pct: 28.0
+  high_min_pct: 8.0
+  high_max_pct: 30.0
+  spectral_tilt_target: -2.6

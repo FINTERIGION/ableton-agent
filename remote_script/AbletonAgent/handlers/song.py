@@ -91,6 +91,127 @@ def handle_get_project_overview(ctx, params):
     }
 
 
+def _read_clip_notes_bounded(clip, max_notes):
+    if not getattr(clip, "is_midi_clip", False):
+        return []
+    span = max(0.25, float(getattr(clip, "length", 4.0)))
+    raw = []
+    try:
+        if callable(getattr(clip, "get_notes_extended", None)):
+            raw = list(clip.get_notes_extended(0, 128, 0.0, span))
+        elif callable(getattr(clip, "get_notes", None)):
+            raw = list(clip.get_notes(0.0, 0, span, 128))
+    except Exception:
+        return []
+
+    notes = []
+    for n in raw[:max_notes]:
+        if hasattr(n, "pitch"):
+            notes.append(
+                {
+                    "pitch": int(n.pitch),
+                    "start_time": round(float(n.start_time), 4),
+                    "duration": round(float(n.duration), 4),
+                    "velocity": round(float(getattr(n, "velocity", 96.0)), 1),
+                }
+            )
+        elif isinstance(n, (tuple, list)) and len(n) >= 4:
+            notes.append(
+                {
+                    "pitch": int(n[0]),
+                    "start_time": round(float(n[1]), 4),
+                    "duration": round(float(n[2]), 4),
+                    "velocity": round(float(n[3]), 1),
+                }
+            )
+    return notes
+
+
+def handle_get_musical_context(ctx, params):
+    """Single-roundtrip snapshot of scenes, tracks, devices, drum pads, and bounded clip notes."""
+    live_song = ctx.get_song()
+    bpb = _beats_per_bar(live_song)
+    max_tracks = max(1, min(32, int(params.get("max_tracks", 16))))
+    max_notes = max(16, min(512, int(params.get("max_notes_per_clip", 256))))
+    include_arr = bool(params.get("include_arrangement", False))
+
+    scene_names = [
+        {"index": i, "name": str(getattr(sc, "name", ""))}
+        for i, sc in enumerate(list(live_song.scenes)[:16])
+    ]
+    locators = []
+    for cp in getattr(live_song, "cue_points", []):
+        locators.append(
+            {
+                "name": cp.name,
+                "time_beats": round(float(cp.time), 4),
+                "bar": round(float(cp.time) / bpb + 1.0, 3),
+            }
+        )
+    locators.sort(key=lambda item: item["time_beats"])
+
+    tracks_ctx = []
+    for i, track in enumerate(list(live_song.tracks)[:max_tracks]):
+        summary = _summarize_track(ctx, track, i, "track")
+        drum_pads = {}
+        for dev in getattr(track, "devices", []):
+            if getattr(dev, "can_have_drum_pads", False):
+                for pad in getattr(dev, "drum_pads", []):
+                    if getattr(pad, "chains", None):
+                        drum_pads[int(pad.note)] = str(pad.name)
+                break
+
+        s_clips = []
+        for s_idx, slot in enumerate(getattr(track, "clip_slots", [])):
+            if not slot.has_clip:
+                continue
+            c = slot.clip
+            s_clips.append(
+                {
+                    "slot_index": s_idx,
+                    "name": c.name,
+                    "length_beats": round(float(c.length), 4),
+                    "is_midi_clip": bool(c.is_midi_clip),
+                    "notes": _read_clip_notes_bounded(c, max_notes),
+                }
+            )
+
+        a_clips = []
+        if include_arr:
+            for c_idx, c in enumerate(list(getattr(track, "arrangement_clips", []))[:16]):
+                a_clips.append(
+                    {
+                        "index": c_idx,
+                        "name": c.name,
+                        "start_beat": round(float(c.start_time), 4),
+                        "end_beat": round(float(c.end_time), 4),
+                        "length_beats": round(float(c.length), 4),
+                        "is_midi_clip": bool(c.is_midi_clip),
+                        "notes": _read_clip_notes_bounded(c, max_notes),
+                    }
+                )
+
+        summary["drum_pads"] = drum_pads
+        summary["session_clips"] = s_clips
+        if include_arr:
+            summary["arrangement_clips"] = a_clips
+        tracks_ctx.append(summary)
+
+    return {
+        "state_revision": ctx.state_revision,
+        "tempo": round(float(live_song.tempo), 3),
+        "signature_numerator": int(live_song.signature_numerator),
+        "signature_denominator": int(live_song.signature_denominator),
+        "beats_per_bar": bpb,
+        "root_note": int(getattr(live_song, "root_note", 0)) if hasattr(live_song, "root_note") else None,
+        "scale_name": str(getattr(live_song, "scale_name", "")) if hasattr(live_song, "scale_name") else None,
+        "scale_mode": bool(getattr(live_song, "scale_mode", False)) if hasattr(live_song, "scale_mode") else None,
+        "scenes": scene_names,
+        "locators": locators,
+        "tracks": tracks_ctx,
+    }
+
+
 def handle_set_song_settings(ctx, params):
     live_song = ctx.get_song()
     updated = {}

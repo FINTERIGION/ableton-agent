@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass
 from typing import Any
@@ -16,9 +17,15 @@ class HumanizeProfile:
     snare_layback_ms: float = 0.0
     snare_pitches: tuple[int, ...] = (38, 40)
     hat_pitches: tuple[int, ...] = (42, 44, 46)
+    kick_pitches: tuple[int, ...] = (36,)
+    kick_offset_ms: float = 0.0
+    hat_push_ms: float = 0.0  # negative = slightly rushing ahead of beat
+    bass_lag_ms: float = 0.0  # positive = laid-back bass pocket (applied to notes <= MIDI 52 when enabled)
     hat_groove_accent: float = 0.0  # velocity difference between on-beat and off-beat hats
     chord_strum_ms: float = 0.0
     velocity_deviation: float = 0.0  # Live 12 native per-playback velocity randomization
+    drift_correlation: float = 0.65  # AR(1) temporal micro-drift correlation [0..0.95]
+    phrase_velocity_arc: float = 0.0  # subtle +/- velocity phrasing swell across 4-bar cycle
     seed: int = 42
 
 
@@ -62,9 +69,11 @@ HUMANIZE_PRESETS: dict[str, HumanizeProfile] = {
         swing_grid=0.25,
         velocity_jitter=6.0,
         snare_layback_ms=4.0,
+        hat_push_ms=-2.0,
         hat_groove_accent=14.0,
         chord_strum_ms=10.0,
         velocity_deviation=4.0,
+        phrase_velocity_arc=3.0,
     ),
     "halftime_heavy": HumanizeProfile(
         timing_ms=1.5,
@@ -72,6 +81,7 @@ HUMANIZE_PRESETS: dict[str, HumanizeProfile] = {
         swing_grid=0.25,
         velocity_jitter=4.0,
         snare_layback_ms=0.0,
+        hat_push_ms=-1.5,
         hat_groove_accent=8.0,
         chord_strum_ms=10.0,
         velocity_deviation=2.0,
@@ -85,6 +95,7 @@ HUMANIZE_PRESETS: dict[str, HumanizeProfile] = {
         hat_groove_accent=10.0,
         chord_strum_ms=26.0,
         velocity_deviation=4.0,
+        phrase_velocity_arc=4.0,
     ),
     "liquid_dnb": HumanizeProfile(
         timing_ms=1.2,
@@ -92,9 +103,24 @@ HUMANIZE_PRESETS: dict[str, HumanizeProfile] = {
         swing_grid=0.25,
         velocity_jitter=5.0,
         snare_layback_ms=0.0,
+        hat_push_ms=-2.0,
         hat_groove_accent=15.0,
         chord_strum_ms=8.0,
         velocity_deviation=3.0,
+        phrase_velocity_arc=3.0,
+    ),
+    "boombap_pocket": HumanizeProfile(
+        timing_ms=5.5,
+        swing=0.16,
+        swing_grid=0.25,
+        velocity_jitter=7.0,
+        snare_layback_ms=9.5,
+        hat_push_ms=-1.5,
+        bass_lag_ms=3.5,
+        hat_groove_accent=13.0,
+        chord_strum_ms=16.0,
+        velocity_deviation=5.0,
+        phrase_velocity_arc=4.0,
     ),
 }
 
@@ -120,9 +146,15 @@ def resolve_humanize_profile(spec: str | dict[str, Any] | None) -> HumanizeProfi
             snare_layback_ms=float(spec.get("snare_layback_ms", base.snare_layback_ms)),
             snare_pitches=tuple(int(p) for p in spec.get("snare_pitches", base.snare_pitches)),
             hat_pitches=tuple(int(p) for p in spec.get("hat_pitches", base.hat_pitches)),
+            kick_pitches=tuple(int(p) for p in spec.get("kick_pitches", base.kick_pitches)),
+            kick_offset_ms=float(spec.get("kick_offset_ms", base.kick_offset_ms)),
+            hat_push_ms=float(spec.get("hat_push_ms", base.hat_push_ms)),
+            bass_lag_ms=float(spec.get("bass_lag_ms", base.bass_lag_ms)),
             hat_groove_accent=float(spec.get("hat_groove_accent", base.hat_groove_accent)),
             chord_strum_ms=float(spec.get("chord_strum_ms", base.chord_strum_ms)),
             velocity_deviation=float(spec.get("velocity_deviation", base.velocity_deviation)),
+            drift_correlation=max(0.0, min(0.95, float(spec.get("drift_correlation", base.drift_correlation)))),
+            phrase_velocity_arc=float(spec.get("phrase_velocity_arc", base.phrase_velocity_arc)),
             seed=int(spec.get("seed", base.seed)),
         )
     raise ValueError("humanize must be a preset string, a dict, or None.")
@@ -146,9 +178,13 @@ def apply_humanize(
         and profile.swing == 0.0
         and profile.velocity_jitter == 0.0
         and profile.snare_layback_ms == 0.0
+        and profile.kick_offset_ms == 0.0
+        and profile.hat_push_ms == 0.0
+        and profile.bass_lag_ms == 0.0
         and profile.chord_strum_ms == 0.0
         and profile.hat_groove_accent == 0.0
         and profile.velocity_deviation == 0.0
+        and profile.phrase_velocity_arc == 0.0
     ):
         return [dict(n) for n in notes]
 
@@ -171,12 +207,24 @@ def apply_humanize(
                 for rank, i in enumerate(ordered):
                     strum_offsets[i] = rank * per_note_beats
 
+    # AR(1) temporally correlated micro-drift along chronological note buckets
+    rho = max(0.0, min(0.95, float(profile.drift_correlation)))
+    innov_scale = math.sqrt(max(0.0, 1.0 - rho * rho))
+    bucket_drift_ms: dict[int, float] = {}
+    if profile.timing_ms > 0.0:
+        drift_state = 0.0
+        for bucket in sorted(time_groups.keys()):
+            drift_state = rho * drift_state + innov_scale * rng.gauss(0.0, 0.55)
+            clamped_state = max(-1.0, min(1.0, drift_state))
+            bucket_drift_ms[bucket] = clamped_state * profile.timing_ms
+
     result: list[dict[str, Any]] = []
     for idx, n in enumerate(indexed):
         t = float(n["start_time"])
         dur = float(n["duration"])
         vel = float(n["velocity"])
         pitch = int(n["pitch"])
+        bucket = int(round(t / 0.02))
 
         # 1. Swing on odd grid subdivisions (16th or 8th)
         if profile.swing > 0.0 and profile.swing_grid > 0.0:
@@ -185,16 +233,30 @@ def apply_humanize(
             if abs(grid_pos - nearest_step) < 0.15 and (nearest_step % 2 == 1):
                 t += profile.swing * profile.swing_grid
 
-        # 2. Snare layback (classic Dilla / Boom-bap pocket)
+        # 2. Instrument-role pocket push/pull (snare layback, hat rush, kick anchor, bass lag)
         if profile.snare_layback_ms != 0.0 and pitch in profile.snare_pitches:
             t += _ms_to_beats(profile.snare_layback_ms, bpm)
+        if profile.hat_push_ms != 0.0 and pitch in profile.hat_pitches:
+            t += _ms_to_beats(profile.hat_push_ms, bpm)
+        if profile.kick_offset_ms != 0.0 and pitch in profile.kick_pitches:
+            t += _ms_to_beats(profile.kick_offset_ms, bpm)
+        if (
+            profile.bass_lag_ms != 0.0
+            and pitch <= 52
+            and pitch not in profile.kick_pitches
+            and pitch not in profile.snare_pitches
+            and pitch not in profile.hat_pitches
+        ):
+            t += _ms_to_beats(profile.bass_lag_ms, bpm)
 
         # 3. Chord strum
         t += strum_offsets.get(idx, 0.0)
 
-        # 4. Random microtiming jitter
+        # 4. Correlated AR(1) microtiming drift (+ tiny per-voice variance inside chords)
         if profile.timing_ms > 0.0:
-            t += _ms_to_beats(rng.uniform(-profile.timing_ms, profile.timing_ms), bpm)
+            base_drift = bucket_drift_ms.get(bucket, 0.0)
+            micro_var = rng.uniform(-0.2, 0.2) * profile.timing_ms
+            t += _ms_to_beats(max(-profile.timing_ms, min(profile.timing_ms, base_drift + micro_var)), bpm)
 
         # 5. Hi-hat groove accent (downbeats stronger, offbeats softer)
         if profile.hat_groove_accent > 0.0 and pitch in profile.hat_pitches:
@@ -204,7 +266,12 @@ def apply_humanize(
             else:
                 vel -= profile.hat_groove_accent * 0.6
 
-        # 6. Velocity jitter
+        # 6. Phrase velocity arc (subtle dynamic swell across 4-bar / 16-beat phrase)
+        if profile.phrase_velocity_arc != 0.0:
+            phrase_phase = (t % 16.0) / 16.0
+            vel += profile.phrase_velocity_arc * math.sin(math.pi * phrase_phase - 0.35)
+
+        # 7. Velocity jitter
         if profile.velocity_jitter > 0.0:
             vel += rng.uniform(-profile.velocity_jitter, profile.velocity_jitter)
 

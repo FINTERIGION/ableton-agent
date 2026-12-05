@@ -32,15 +32,15 @@ def register_mixer_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         chain_type: str,
         controls: dict[str, Any],
     ) -> str:
-        """Apply or update a semantic mixing/mastering chain using dual-track zero-friction resolution:
-        1) Prefers user-installed .adg Macro Racks (AI_ChannelStrip / AI_PumpDuck / AI_MasterChain / AI_OTTPolish) if present;
-        2) Automatically assembles & controls Live 12 Suite native devices if no .adg is installed.
-
+        """Apply or update a semantic mixing/mastering chain (.adg Rack priority, native Live 12 Suite fallback).
         chain_type & controls:
-        - 'channel_strip': {low_cut_hz (20..800), warmth (0..100), presence (-6..+6), punch (0..100), stereo_width (0..200), gain_db (-18..+12)}
-        - 'pump_duck': {duck_amount (0..100), rate ('1/2'|'1/4'|'1/8'|'1/16'), shape ('smooth'|'sharp'), active_slots?: [int], bypass_slots?: [int]}
+        - 'channel_strip': {low_cut_hz, warmth, presence, punch, stereo_width, gain_db}
+        - 'sidechain_duck': {source_track (e.g. 'Drums'), tap_point ('Post FX'|'Pre FX'), duck_amount (0..100), release_rate ('1/16'|'1/8'|'1/4')} (true LOM Compressor sidechain; auto-falls back to pump_duck if unsupported)
+        - 'pump_duck': {duck_amount (0..100), rate ('1/2'|'1/4'|'1/8'|'1/16'), shape ('smooth'|'sharp'), active_slots?, bypass_slots?}
+        - 'ott_polish': {amount (0..100), time ('fast'|'medium'|'slow'|10..1000), low_cut_hz, high_tame_db, output_db}
+        - 'space_send': {space_type ('reverb'|'delay'), low_cut_hz, high_cut_hz, decay_sec, predelay_sync ('1/64'|'1/32'|'1/16'), wet, source_sends?: {track: db}}
+        - 'bus_glue': {glue (0..100), low_cut_hz?, air_db?, warmth?, source_tracks?: [track_ref]}
         - 'master_chain': {glue (0..100), air (-3..+3), loudness (0..100), ceiling_db (<=-1.0)}
-        - 'ott_polish': {amount (0..100), time ('fast'|'medium'|'slow'|10..1000), low_cut_hz (20..600), high_tame_db (-6..+4), output_db (-18..+12)}
         """
 
         def _op():
@@ -105,6 +105,42 @@ def register_mixer_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     timeout_sec=10.0,
                 )
 
+            def _set_device_routing(
+                tref: int | str,
+                dref: int | str,
+                source_track: str,
+                tap_point: str,
+            ) -> dict[str, Any]:
+                return ctx.client.send_command(
+                    "set_device_routing",
+                    {
+                        "track_ref": tref,
+                        "device_ref": dref,
+                        "source_track": source_track,
+                        "tap_point": tap_point,
+                        "enable_sidechain": True,
+                    },
+                    timeout_sec=10.0,
+                )
+
+            def _set_mixer(updates_list: list[dict[str, Any]]) -> dict[str, Any]:
+                return ctx.client.send_command(
+                    "set_mixer", {"updates": updates_list}, timeout_sec=15.0
+                )
+
+            def _set_track_routing(
+                tref: int | str,
+                output_routing: str | None,
+                monitor_state: str | None,
+            ) -> dict[str, Any]:
+                payload: dict[str, Any] = {"track_ref": tref}
+                if output_routing is not None:
+                    payload["output_routing"] = output_routing
+                if monitor_state is not None:
+                    payload["monitor_state"] = monitor_state
+                return ctx.client.send_command("set_track_routing", payload, timeout_sec=10.0)
+
+            song_info = ctx.ensure_song_cache()
             return run_semantic_chain(
                 track_ref=track_ref,
                 chain_type=chain_type,
@@ -114,6 +150,10 @@ def register_mixer_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 load_device_fn=_load_dev,
                 set_params_fn=_set_params,
                 write_clip_auto_fn=_write_clip_auto,
+                set_device_routing_fn=_set_device_routing,
+                set_mixer_fn=_set_mixer,
+                set_track_routing_fn=_set_track_routing,
+                bpm=song_info.tempo,
             )
 
         return run_tool(_op)

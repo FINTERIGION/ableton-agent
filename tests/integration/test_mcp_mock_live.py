@@ -67,6 +67,8 @@ class MockLiveServer:
             {"uri": "uri:fx:ott", "name": "OTT.adv", "category": "audio_effects", "path": "audio_effects/Multiband Dynamics/OTT.adv", "is_loadable": True},
             {"uri": "uri:fx:mbd", "name": "Multiband Dynamics", "category": "audio_effects", "path": "audio_effects/Multiband Dynamics", "is_loadable": True},
             {"uri": "uri:fx:roar", "name": "Roar", "category": "audio_effects", "path": "audio_effects/Roar", "is_loadable": True},
+            {"uri": "uri:fx:hybrid", "name": "Hybrid Reverb", "category": "audio_effects", "path": "audio_effects/Hybrid Reverb", "is_loadable": True},
+            {"uri": "uri:fx:echo", "name": "Echo", "category": "audio_effects", "path": "audio_effects/Echo", "is_loadable": True},
         ]
 
     def start(self) -> None:
@@ -166,6 +168,45 @@ class MockLiveServer:
                 "tracks": [{"index": i, "name": t["name"], "type": t["type"], "volume_db": t["volume_db"], "solo": t["solo"]} for i, t in enumerate(self.state["tracks"])],
                 "return_tracks": [{"index": i, "name": r["name"], "solo": r["solo"]} for i, r in enumerate(self.state["return_tracks"])],
                 "master_track": {"name": "Master", "devices": [d["name"] for d in self.state["master_track"]["devices"]]},
+            }
+        if cmd == "get_musical_context":
+            tracks_ctx = []
+            for i, t in enumerate(self.state["tracks"]):
+                s_clips = [
+                    {
+                        "slot_index": slot,
+                        "name": c["name"],
+                        "length_beats": c["length_beats"],
+                        "is_midi_clip": True,
+                        "notes": c["notes"],
+                    }
+                    for slot, c in sorted(t.get("session_clips", {}).items())
+                ]
+                has_drum = any("drum" in str(d.get("name", "")).lower() or "kit" in str(d.get("name", "")).lower() for d in t["devices"])
+                tracks_ctx.append(
+                    {
+                        "index": i,
+                        "name": t["name"],
+                        "type": t["type"],
+                        "volume_db": t["volume_db"],
+                        "mute": t["mute"],
+                        "devices": [d["name"] for d in t["devices"]],
+                        "drum_pads": {36: "Kick Dusty", 38: "Snare Vinyl", 42: "CHH Tape"} if has_drum else {},
+                        "session_clips": s_clips,
+                    }
+                )
+            return {
+                "state_revision": self.revision,
+                "tempo": self.state["tempo"],
+                "signature_numerator": self.state["sig_num"],
+                "signature_denominator": self.state["sig_den"],
+                "beats_per_bar": 4.0,
+                "root_note": self.state["root_note"],
+                "scale_name": self.state["scale_name"],
+                "scale_mode": self.state["scale_mode"],
+                "scenes": [{"index": 0, "name": "Scene 1"}],
+                "locators": self.state["locators"],
+                "tracks": tracks_ctx,
             }
         if cmd == "get_track_detail":
             t, kind, idx = self._resolve_track(p["track_ref"])
@@ -337,6 +378,20 @@ class MockLiveServer:
             self._snapshot()
             self.revision += 1
             return {"applied": [{"name": k, "value": v, "display": str(v)} for k, v in p["params"].items()], "warnings": []}
+        if cmd == "set_device_routing":
+            self._snapshot()
+            t, kind, idx = self._resolve_track(p["track_ref"])
+            self.revision += 1
+            return {
+                "track_kind": kind,
+                "track_index": idx,
+                "track_name": t["name"],
+                "device_index": p["device_ref"],
+                "sidechain_enabled": bool(p.get("enable_sidechain", True)),
+                "input_routing_type": str(p.get("source_track", "Drums")),
+                "input_routing_channel": str(p.get("tap_point", "Post FX")),
+                "warnings": [],
+            }
         if cmd == "write_midi_clip":
             self._snapshot()
             t, _, idx = self._resolve_track(p["track_ref"])
@@ -422,12 +477,22 @@ class MockLiveServer:
                 t, _, _ = self._resolve_track(pl["track_ref"])
                 t["arrangement_clips"].append(pl)
             if p.get("locators"):
-                self.state["locators"] = p["locators"]
+                self.state["locators"] = [
+                    {**loc, "bar": round(float(loc["time_beats"]) / 4.0 + 1.0, 3)}
+                    for loc in p["locators"]
+                ]
             self.revision += 1
             return {"stamped_clips": len(p["placements"]), "locators": self.state["locators"]}
         if cmd == "set_locators":
             self._snapshot()
-            self.state["locators"] = p["locators"]
+            enriched = [
+                {**loc, "bar": round(float(loc["time_beats"]) / 4.0 + 1.0, 3)}
+                for loc in p["locators"]
+            ]
+            if p.get("clear_existing"):
+                self.state["locators"] = enriched
+            else:
+                self.state["locators"] = list(self.state["locators"]) + enriched
             self.revision += 1
             return {"locators": self.state["locators"]}
         if cmd == "write_clip_automation":
@@ -522,7 +587,7 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
     try:
         tools = await mcp.list_tools()
         prompts = await mcp.list_prompts()
-        assert len(tools) == 31
+        assert len(tools) == 39
         assert len(prompts) == 6
 
         async def call(tool_name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -542,7 +607,7 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
 
         # 2. Browser sync & search
         sync = await call("sync_browser_index")
-        assert sync["ok"] is True and sync["synced_items"] == 13
+        assert sync["ok"] is True and sync["synced_items"] == 15
         srch = await call("search_browser", {"query": "电钢"})
         assert srch["ok"] is True and srch["count"] >= 1
         srch_ott = await call("search_browser", {"query": "多段压缩"})
@@ -644,6 +709,68 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
         )
         assert roll_pat["ok"] is True and roll_pat["notes_written"] > 10
 
+        # 4c. P1 creative engines: bassline (kick-locked + chord-aware), motif, boombap, and A/B/C sketches
+        t_bass = await call("create_track", {"track_type": "midi", "name": "Bass"})
+        assert t_bass["ok"] is True
+        bass_pat = await call(
+            "generate_pattern_clip",
+            {
+                "track_ref": "Bass",
+                "pattern_type": "bassline",
+                "length_bars": 4.0,
+                "drum_track_ref": "Drums",
+                "chord_track_ref": "Chords",
+                "params": {"pocket": "lock_kick"},
+            },
+        )
+        assert bass_pat["ok"] is True and bass_pat["notes_written"] > 0
+        assert bass_pat["pattern_metadata"]["kick_locked_count"] > 0
+
+        t_motif = await call("create_track", {"track_type": "midi", "name": "Motif"})
+        assert t_motif["ok"] is True
+        motif_pat = await call(
+            "generate_pattern_clip",
+            {
+                "track_ref": "Motif",
+                "pattern_type": "motif",
+                "length_bars": 4.0,
+                "chord_track_ref": "Chords",
+            },
+        )
+        assert motif_pat["ok"] is True and motif_pat["notes_written"] > 0
+
+        sketches = await call(
+            "create_sketch_variations",
+            {
+                "genre": "chillstep",
+                "bars": 8.0,
+                "count": 3,
+                "start_slot": 4,
+                "apply_song_settings": False,
+            },
+        )
+        assert sketches["ok"] is True and len(sketches["sketches"]) == 3
+        assert sketches["sketches"][0]["chords"] != sketches["sketches"][1]["chords"]
+        assert sketches["sketches"][0]["seed_used"] != sketches["sketches"][2]["seed_used"]
+        assert sketches["constraint_card"] is not None
+
+        # 4d. P3 musical context snapshot + project memory
+        mctx = await call("get_musical_context", {})
+        assert mctx["ok"] is True and len(mctx["tracks"]) >= 4
+        chords_track_ctx = next(t for t in mctx["tracks"] if t["name"] == "Chords")
+        assert any(c.get("role") == "chords" and c.get("detected_chords") for c in chords_track_ctx["session_clips"])
+
+        pm_init = await call(
+            "project_memory",
+            {"action": "init_project", "project_name": "TestSong", "data": {"genre": "chillstep", "workflow_mode": "fast"}},
+        )
+        assert pm_init["ok"] is True and pm_init["effective_workflow_mode"] == "fast"
+        pm_dec = await call(
+            "project_memory",
+            {"action": "record_decision", "project_name": "TestSong", "data": {"kind": "accepted", "summary": "Keep Sketch A"}},
+        )
+        assert pm_dec["ok"] is True and len(pm_dec["project"]["accepted_decisions"]) == 1
+
         # 5. Automation (points + v0.2 wobble template), locators, batch_arrange & revision mismatch guard
         auto = await call(
             "write_clip_automation",
@@ -715,6 +842,8 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
         assert ld_roar["ok"] is True and ld_roar["added_devices"][0]["index"] == 1
         dp = await call("get_device_params", {"track_ref": "Chords", "device_ref": 0, "query": "flt freq"})
         assert dp["ok"] is True and dp["parameters"][0]["name"] == "Flt 1 Freq"
+        sc_snd = await call("sculpt_sound", {"track_ref": "Chords", "device_ref": 0, "controls": {"brightness": 72}})
+        assert sc_snd["ok"] is True and sc_snd["matched"][0]["param"] == "Flt 1 Freq"
         mv_roar = await call("move_device", {"track_ref": "Chords", "device_ref": "Roar", "target_position": 2})
         assert mv_roar["ok"] is True and mv_roar["new_index"] == 2
         del_roar = await call("delete_device", {"track_ref": "Chords", "device_ref": "Roar"})
@@ -769,6 +898,25 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
 
         mc = await call("apply_semantic_chain", {"track_ref": "master", "chain_type": "master_chain", "controls": {"glue": 30, "loudness": 40, "ceiling_db": -1.0}})
         assert mc["ok"] is True and mc["mode"] == "native_chain_fallback"
+
+        # 6b. P2 semantic chains: true sidechain_duck, space_send, bus_glue
+        sc_res = await call(
+            "apply_semantic_chain",
+            {"track_ref": "Chords", "chain_type": "sidechain_duck", "controls": {"source_track": "Drums", "duck_amount": 55}},
+        )
+        assert sc_res["ok"] is True and sc_res["mode"] == "true_sidechain"
+        sp_res = await call(
+            "apply_semantic_chain",
+            {"track_ref": "return:0", "chain_type": "space_send", "controls": {"decay_sec": 2.5, "source_sends": {"Chords": -12.0}}},
+        )
+        assert sp_res["ok"] is True and "[AI:SP] Space FX" in sp_res["device_indices"]
+        t_bus = await call("create_track", {"track_type": "audio", "name": "Drum Bus"})
+        assert t_bus["ok"] is True
+        bg_res = await call(
+            "apply_semantic_chain",
+            {"track_ref": "Drum Bus", "chain_type": "bus_glue", "controls": {"glue": 35, "source_tracks": ["Drums"]}},
+        )
+        assert bg_res["ok"] is True and bg_res["routed_source_tracks"] == ["Drums"]
 
         # 7. Playback & mocked WASAPI loopback listen_and_analyze (with verified pre-capture seek)
         ps = await call("play_section", {"mode": "arrangement", "start_bar": 1, "end_bar": 5, "loop": True})
@@ -825,6 +973,32 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
         assert ret_solo["ok"] is True
         assert all(r["solo"] is False for r in mock_srv.state["return_tracks"])
 
+        # 7b. P2 advanced audio tools: diagnose_stems, compare_to_reference, calibrate_master_loudness
+        stems_diag = await call(
+            "diagnose_stems",
+            {"tracks": ["Drums", "Bass"], "mode": "session", "bars": 2, "genre": "chillstep"},
+        )
+        assert stems_diag["ok"] is True and stems_diag["stem_count"] == 2
+        assert all(t["solo"] is False for t in mock_srv.state["tracks"])
+
+        ref_wav = tmp_path / "ref_track.wav"
+        _write_test_wav(ref_wav)
+        ref_cmp = await call(
+            "compare_to_reference",
+            {"reference_wav": str(ref_wav), "mode": "session", "bars": 2, "genre": "lofi_hiphop"},
+        )
+        assert ref_cmp["ok"] is True and "deltas" in ref_cmp
+
+        cal_res = await call(
+            "calibrate_master_loudness",
+            {"genre": "lofi_hiphop", "mode": "session", "bars": 2, "max_iterations": 2},
+        )
+        assert cal_res["ok"] is True and len(cal_res["iterations"]) >= 1
+
+        # 7c. P4 arrangement energy arc verification
+        arc_res = await call("analyze_arrangement_energy", {"bars_per_section": 2.0})
+        assert arc_res["ok"] is True and arc_res["section_count"] >= 2
+
         # write_clip_automation(template=...) auto-detects clip length when length_bars is omitted
         w8 = await call(
             "write_midi_clip",
@@ -864,6 +1038,10 @@ async def test_full_31_tools_and_6_prompts_end_to_end(tmp_path, monkeypatch):
             "uk-garage.md",
         }
         assert expected_playbooks == {p.name for p in genres_dir.glob("*.md")}
+        agents_dir = plugin_dest / "agents"
+        assert {"ar-critic.md", "sound-designer.md", "mix-engineer.md"} == {
+            p.name for p in agents_dir.glob("*.md")
+        }
     finally:
         client.close()
         mock_srv.stop()

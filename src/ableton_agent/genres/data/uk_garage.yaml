@@ -1,0 +1,60 @@
+key: uk_garage
+name: UK Garage (2-Step)
+slug: uk-garage
+category: 碎拍 / 切分
+aliases: [ukg, 2step, 2_step, garage]
+bpm_range: [128, 136]
+bpm_sweet_spot: 132
+bpm_note: "4/4 time with heavy 16th-note swing"
+recommended_keys: ["F Minor", "G Minor", "C Minor", "D Dorian", "Bb Minor"]
+typical_structure:
+  - "`Intro` (Bars 1–9, 8 bars): Skippy rim/hat groove + filtered Rhodes/organ chord stabs"
+  - "`Verse / Build` (Bars 9–25, 16 bars): Full 2-step drums + syncopated organ/Reese bass + chopped vocal motif"
+  - "`Drop / Chorus 1` (Bars 25–41, 16 bars): Full skippy drums + punchy sub/organ bass + jazzy 9th stabs + vocal chops"
+  - "`Breakdown` (Bars 41–49, 8 bars): Strip kick, soulful Rhodes chords + vocal echo + `riser_sweep`"
+  - "`Drop / Chorus 2` (Bars 49–65, 16 bars): Full energy + extra percussion & octave vocal harmonies"
+  - "`Outro` (Bars 65–73, 8 bars): Strip bass/chords down to skippy drums"
+production_tips:
+  - "Drums: `generate_pattern_clip(pattern_type='ukg_2step_drums', humanize='ukg_2step')` (`swing=0.22`, snappy ghost rims)."
+  - "Chords: jazzy 7th/9th house stabs (`pattern_type='chords'`, `rhythm='house_stabs'`, `voicing_style='drop2'`, `humanize='ukg_2step'`)."
+  - "Bass: syncopated FM organ or warm Reese/sub (`pattern_type='bassline'`, `pocket='avoid_kick'`, `style='funk_walk'`)."
+progressions:
+  - {name: "2-Step Vamp i-iv-i-iv", degrees: [0, 3, 0, 3], weight: 1.3, extensions: "9th"}
+  - {name: "London Soul ii-v-i-VI", degrees: [1, 4, 0, 5], weight: 1.3, extensions: "9th"}
+  - {name: "Skippy i-VI-iv-v", degrees: [0, 5, 3, 4], weight: 1.2, extensions: "11th"}
+  - {name: "Smooth i-VII-VI-v", degrees: [0, 6, 5, 4], weight: 1.0, extensions: "9th"}
+sketch:
+  bpm: 132
+  root: "C"
+  scale: "Minor"
+  drum_pattern: "ukg_2step_drums"
+  drum_params: {}
+  chord_rhythm: "house_stabs"
+  voicing_styles: ["drop2", "lush", "shell"]
+  bass_pockets: ["avoid_kick", "syncopated", "lock_kick"]
+  bass_style: "funk_walk"
+  humanize_drums: "ukg_2step"
+  humanize_keys: "ukg_2step"
+sound_keywords:
+  Drums: ["Garage", "2-Step", "909", "House", "Rim", "Trap"]
+  Bass: ["Organ Bass", "FM Bass", "Reese", "Sub Bass", "Analog Bass"]
+  Keys / Vocals: ["Electric", "Rhodes", "Vocal", "Choir", "Pluck", "Pad"]
+  FX: ["Drum Buss", "Chorus-Ensemble", "Echo", "Auto Filter", "Hybrid Reverb"]
+headroom_guide: "Drums `-5.5 dB`, Bass `-7 dB`, Chord Stabs `-9.5 dB`, Vocal Chops `-8.5 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=30`, `warmth=30`, `punch=60`, `stereo_width=95`)"
+  - "`Bass`: `channel_strip` (`low_cut_hz=30`, `warmth=35`, `punch=40`, `stereo_width=0`)"
+  - "`Chords / Vocals`: `channel_strip` (`low_cut_hz=170`, `warmth=25`, `presence=1.5`, `stereo_width=120`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=40`)"
+  - "`Master`: `master_chain` (`glue=45`, `air=1.5`, `loudness=52`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -11.5
+  lufs_max: -7.5
+  true_peak_max: -1.0
+  crest_min: 6.0
+  sub_max_pct: 32.0
+  bass_min_pct: 22.0
+  bass_max_pct: 48.0
+  low_mid_max_pct: 28.0
+  high_min_pct: 6.0
+  high_max_pct: 26.0
+  spectral_tilt_target: -3.2

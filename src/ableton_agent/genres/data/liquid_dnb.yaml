@@ -1,0 +1,61 @@
+key: liquid_dnb
+name: Liquid Drum & Bass
+slug: liquid-dnb
+category: 碎拍 / 切分
+aliases: [dnb, drum_and_bass, liquid_drum_and_bass, drum_&_bass]
+bpm_range: [168, 176]
+bpm_sweet_spot: 172
+bpm_note: "4/4 time"
+recommended_keys: ["F Minor", "D Minor", "A Minor", "E Dorian", "C Minor"]
+typical_structure:
+  - "`Intro` (Bars 1–17, 16 bars): Soulful Rhodes/pad + filtered break (`filter_sweep` opening)"
+  - "`Build` (Bars 17–33, 16 bars): Full break + rising sub/pad + `riser_sweep`"
+  - "`Drop 1` (Bars 33–65, 32 bars): Crisp Two-Step break + gliding sub/Reese + emotional piano/pad + bright arp"
+  - "`Breakdown` (Bars 65–81, 16 bars): Strip drums/sub, lush chords + atmospheric vocal/bell motif"
+  - "`Drop 2` (Bars 81–113, 32 bars): Full energy + layered ride cymbal + counter-melody"
+  - "`DJ Outro` (Bars 113–129, 16 bars): Break + ride + sub fading clean"
+production_tips:
+  - "Drums: `generate_pattern_clip(pattern_type='dnb_break_drums', params={'include_ride': True}, humanize='liquid_dnb')`."
+  - "Bass: gliding mono sine sub (`pattern_type='bassline'`, `pocket='reese_sustain'`, `glide_overlap_beats=0.06`) + filtered mid-Reese high-passed above `110 Hz`."
+  - "Chords & Arp: wide voice-led pads (`pattern_type='chords'`, `rhythm='chillstep_pad'`, `voicing_style='wide'`) + rolling `1/8` `arpeggio`."
+progressions:
+  - {name: "Liquid Euphoria vi-IV-I-V", degrees: [5, 3, 0, 4], weight: 1.4, extensions: "9th"}
+  - {name: "Atmospheric i-VI-III-VII", degrees: [0, 5, 2, 6], weight: 1.3, extensions: "9th"}
+  - {name: "Rolling Jazz ii-V-I-vi", degrees: [1, 4, 0, 5], weight: 1.2, extensions: "9th"}
+  - {name: "Sunrise IV-V-vi-iii", degrees: [3, 4, 5, 2], weight: 1.1, extensions: "9th"}
+  - {name: "Deep Liquid i-iv-VI-VII", degrees: [0, 3, 5, 6], weight: 1.0, extensions: "9th"}
+sketch:
+  bpm: 172
+  root: "F"
+  scale: "Minor"
+  drum_pattern: "dnb_break_drums"
+  drum_params: {include_ride: true}
+  chord_rhythm: "chillstep_pad"
+  voicing_styles: ["wide", "lush", "drop2"]
+  bass_pockets: ["reese_sustain", "lock_kick", "syncopated"]
+  bass_style: "reese"
+  humanize_drums: "liquid_dnb"
+  humanize_keys: "subtle"
+sound_keywords:
+  Drums: ["Drum & Bass", "Break", "Liquid", "Jungle", "Amen", "Electronic"]
+  Bass: ["Reese", "Sub Bass", "808", "Deep Bass", "Analog Bass"]
+  Keys / Pads: ["Rhodes", "Electric", "Grand Piano", "Warm Pad", "Strings", "Choir"]
+  FX: ["OTT", "Auto Filter", "Hybrid Reverb", "Echo", "Drum Buss"]
+headroom_guide: "Drums `-5 dB`, Sub Bass `-6.5 dB`, Reese Mid `-10.5 dB`, Chords/Pad `-11 dB`, Arp/Lead `-9 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=35`, `warmth=25`, `punch=60`, `presence=1.5`, `stereo_width=95`)"
+  - "`Sub Bass`: `channel_strip` (`low_cut_hz=28`, `warmth=20`, `stereo_width=0`)"
+  - "`Chords / Arp`: `channel_strip` (`low_cut_hz=170`, `warmth=20`, `stereo_width=125`) + light `ott_polish` (`amount=25`, `time='fast'`, `low_cut_hz=170`, `output_db=-1.5`)"
+  - "`Master`: `master_chain` (`glue=45`, `air=1.5`, `loudness=58`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -10.5
+  lufs_max: -6.5
+  true_peak_max: -1.0
+  crest_min: 5.5
+  sub_max_pct: 34.0
+  bass_min_pct: 18.0
+  bass_max_pct: 45.0
+  low_mid_max_pct: 26.0
+  high_min_pct: 8.0
+  high_max_pct: 30.0
+  spectral_tilt_target: -2.8

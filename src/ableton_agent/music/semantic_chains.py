@@ -101,6 +101,44 @@ CHAIN_SPECS: dict[str, dict[str, Any]] = {
             NativeDeviceSpec("[AI:OTT] Utility", "Utility", ("StereoGain",)),
         ),
     },
+    "sidechain_duck": {
+        "adg_name": "AI_SidechainDuck",
+        "adg_macros": {
+            "duck_amount": ("Duck Amount", lambda v: max(0.0, min(1.0, float(v) / 100.0))),
+        },
+        "native_devices": (
+            NativeDeviceSpec("[AI:SC] Compressor", "Compressor", ("Compressor2",)),
+        ),
+    },
+    "space_send": {
+        "adg_name": "AI_SpaceSend",
+        "adg_macros": {
+            "low_cut_hz": ("Low Cut", lambda v: hz_to_eq8_norm(float(v), 20.0, 600.0)),
+            "decay_sec": ("Decay", lambda v: max(0.0, min(1.0, float(v) / 8.0))),
+        },
+        "native_devices": (
+            NativeDeviceSpec("[AI:SP] EQ Eight", "EQ Eight", ("Eq8",)),
+            NativeDeviceSpec(
+                "[AI:SP] Space FX",
+                "Hybrid Reverb",
+                ("Hybrid", "HybridReverb", "Reverb", "Echo"),
+                "audio_effects",
+                fallback_browser_query="Reverb",
+            ),
+        ),
+    },
+    "bus_glue": {
+        "adg_name": "AI_BusGlue",
+        "adg_macros": {
+            "glue": ("Glue", lambda v: max(0.0, min(1.0, float(v) / 100.0))),
+            "warmth": ("Warmth", lambda v: max(0.0, min(1.0, float(v) / 100.0))),
+        },
+        "native_devices": (
+            NativeDeviceSpec("[AI:BG] Glue Compressor", "Glue Compressor", ("GlueCompressor",)),
+            NativeDeviceSpec("[AI:BG] EQ Eight", "EQ Eight", ("Eq8",)),
+            NativeDeviceSpec("[AI:BG] Saturator", "Saturator", ("Saturator",)),
+        ),
+    },
 }
 
 
@@ -109,6 +147,7 @@ def compute_native_param_plan(
     controls: dict[str, Any],
     *,
     device_classes: dict[str, str] | None = None,
+    bpm: float = 120.0,
 ) -> dict[str, dict[str, Any]]:
     """Translate semantic controls into per-native-device parameter updates.
 
@@ -281,6 +320,82 @@ def compute_native_param_plan(
             util = _entry("[AI:OTT] Utility")
             util["raw"]["Output"] = round(max(-1.0, min(1.0, out_db / 35.0)), 4)
 
+    elif chain_type == "sidechain_duck":
+        comp = _entry("[AI:SC] Compressor")
+        duck = max(0.0, min(100.0, float(controls.get("duck_amount", 50.0)))) / 100.0
+        rate_div = {"1/16": 4.0, "1/8": 2.0, "1/4": 1.0, "1/2": 0.5}.get(
+            str(controls.get("release_rate", "1/8")).strip(), 2.0
+        )
+        eff_bpm = max(40.0, min(260.0, float(bpm)))
+        rel_ms = max(25.0, min(350.0, (60000.0 / eff_bpm) / rate_div * 0.65))
+        comp["normalized"]["Threshold"] = round(max(0.20, 0.72 - 0.44 * duck), 4)
+        comp["normalized"]["Ratio"] = round(min(1.0, 0.55 + 0.35 * duck), 4)
+        comp["raw"]["Attack"] = "1.00 ms"
+        comp["raw"]["Release"] = f"{rel_ms:.0f} ms"
+        comp["normalized"]["Dry/Wet"] = 1.0
+
+    elif chain_type == "space_send":
+        low_cut = max(20.0, min(1200.0, float(controls.get("low_cut_hz", 250.0))))
+        high_cut = max(1500.0, min(20000.0, float(controls.get("high_cut_hz", 8000.0))))
+        eq = _entry("[AI:SP] EQ Eight")
+        eq["raw"]["1 Filter On A"] = 1.0
+        eq["raw"]["1 Filter Type A"] = 1.0  # High Pass 12 dB/oct
+        eq["normalized"]["1 Frequency A"] = hz_to_eq8_norm(low_cut)
+        eq["raw"]["4 Filter On A"] = 1.0
+        eq["raw"]["4 Filter Type A"] = 4.0  # Low Pass 12 dB/oct
+        eq["normalized"]["4 Frequency A"] = hz_to_eq8_norm(high_cut)
+
+        fx = _entry("[AI:SP] Space FX")
+        wet_pct = max(0.0, min(100.0, float(controls.get("wet", 100.0))))
+        fx["normalized"]["Dry/Wet"] = round(wet_pct / 100.0, 4)
+        eff_bpm = max(40.0, min(260.0, float(bpm)))
+        pd_div = {"1/64": 16.0, "1/32": 8.0, "1/16": 4.0}.get(
+            str(controls.get("predelay_sync", "1/32")).strip(), 8.0
+        )
+        predelay_ms = max(5.0, min(120.0, (60000.0 / eff_bpm) / pd_div))
+        fx_cls = cls_lookup.get("[AI:SP] Space FX", "hybrid")
+        if "echo" not in fx_cls and "delay" not in fx_cls:
+            is_legacy_reverb = fx_cls == "reverb"
+            if is_legacy_reverb:
+                fx["raw"]["PreDelay"] = f"{predelay_ms:.1f} ms"
+                if "decay_sec" in controls and controls["decay_sec"] is not None:
+                    decay_s = max(0.3, min(12.0, float(controls["decay_sec"])))
+                    fx["raw"]["Decay Time"] = f"{decay_s:.2f} s"
+            else:
+                # Live 12 Hybrid Reverb uses 'Predelay Sync', 'Predelay', and 'Decay'
+                fx["raw"]["Predelay Sync"] = 0.0
+                fx["raw"]["Predelay"] = f"{predelay_ms:.1f} ms"
+                if "decay_sec" in controls and controls["decay_sec"] is not None:
+                    decay_s = max(0.3, min(12.0, float(controls["decay_sec"])))
+                    fx["raw"]["Decay"] = f"{decay_s:.2f} s"
+
+    elif chain_type == "bus_glue":
+        glue_amt = max(0.0, min(100.0, float(controls.get("glue", 35.0)))) / 100.0
+        gc = _entry("[AI:BG] Glue Compressor")
+        gc["raw"]["Threshold"] = round(-16.0 * glue_amt, 2)
+        gc["normalized"]["Dry/Wet"] = min(1.0, 0.35 + 0.65 * glue_amt) if glue_amt > 0 else 0.0
+        gc["raw"]["Peak Clip In"] = 1.0
+
+        if "low_cut_hz" in controls and controls["low_cut_hz"] is not None:
+            hz = max(20.0, min(300.0, float(controls["low_cut_hz"])))
+            eq = _entry("[AI:BG] EQ Eight")
+            eq["raw"]["1 Filter On A"] = 1.0
+            eq["raw"]["1 Filter Type A"] = 1.0
+            eq["normalized"]["1 Frequency A"] = hz_to_eq8_norm(hz)
+        if "air_db" in controls and controls["air_db"] is not None:
+            air = max(-3.0, min(3.0, float(controls["air_db"])))
+            eq = _entry("[AI:BG] EQ Eight")
+            eq["raw"]["4 Filter On A"] = 1.0
+            eq["raw"]["4 Filter Type A"] = 5.0
+            eq["normalized"]["4 Frequency A"] = hz_to_eq8_norm(10000.0)
+            eq["raw"]["4 Gain A"] = air
+        if "warmth" in controls and controls["warmth"] is not None:
+            w_amt = max(0.0, min(100.0, float(controls["warmth"]))) / 100.0
+            sat = _entry("[AI:BG] Saturator")
+            sat["normalized"]["Drive"] = 0.50 + 0.16 * w_amt
+            sat["normalized"]["Dry/Wet"] = 0.45 * w_amt
+            sat["normalized"]["Output"] = max(0.75, 1.0 - 0.10 * w_amt)
+
     else:
         raise ValueError(f"Unknown chain_type: {chain_type!r}")
 
@@ -424,6 +539,10 @@ def apply_semantic_chain(
     load_device_fn: Callable[[int | str, str, str | None], dict[str, Any]],
     set_params_fn: Callable[[int | str, int | str, dict[str, float | str], bool], dict[str, Any]],
     write_clip_auto_fn: Callable[[int | str, int, int | str, str, list[dict[str, float]]], dict[str, Any]] | None = None,
+    set_device_routing_fn: Callable[[int | str, int | str, str, str], dict[str, Any]] | None = None,
+    set_mixer_fn: Callable[[list[dict[str, Any]]], dict[str, Any]] | None = None,
+    set_track_routing_fn: Callable[[int | str, str | None, str | None], dict[str, Any]] | None = None,
+    bpm: float = 120.0,
 ) -> dict[str, Any]:
     """Execute dual-track semantic chain: prefer .adg Macro Rack, auto-fallback to native Live 12 chain."""
     if chain_type not in CHAIN_SPECS:
@@ -504,7 +623,20 @@ def apply_semantic_chain(
     loaded_now: list[str] = []
     warnings: list[str] = []
 
-    for dev_spec in spec["native_devices"]:
+    native_devices_list = list(spec["native_devices"])
+    if chain_type == "space_send" and str(controls.get("space_type", "reverb")).strip().lower() == "delay":
+        native_devices_list = [
+            NativeDeviceSpec("[AI:SP] EQ Eight", "EQ Eight", ("Eq8",)),
+            NativeDeviceSpec(
+                "[AI:SP] Space FX",
+                "Echo",
+                ("Echo", "Delay"),
+                "audio_effects",
+                fallback_browser_query="Delay",
+            ),
+        ]
+
+    for dev_spec in native_devices_list:
         idx = match_existing_device_index(
             existing_devices,
             tag=dev_spec.tag,
@@ -551,7 +683,9 @@ def apply_semantic_chain(
         if matched_cls:
             device_classes[dev_spec.tag] = matched_cls
 
-    native_plan = compute_native_param_plan(chain_type, controls, device_classes=device_classes)
+    native_plan = compute_native_param_plan(
+        chain_type, controls, device_classes=device_classes, bpm=bpm
+    )
 
     applied_all: list[dict[str, Any]] = []
     for tag, param_groups in native_plan.items():
@@ -576,6 +710,89 @@ def apply_semantic_chain(
         "applied": applied_all,
         "warnings": warnings,
     }
+
+    # True Sidechain routing for `sidechain_duck` with automatic fallback to `pump_duck`
+    if chain_type == "sidechain_duck" and "[AI:SC] Compressor" in device_indices:
+        src_track = str(controls.get("source_track", "Drums"))
+        tap_pt = str(controls.get("tap_point", "Post FX"))
+        comp_idx = device_indices["[AI:SC] Compressor"]
+        fallback_reason: str | None = None
+        if set_device_routing_fn is not None:
+            try:
+                route_res = set_device_routing_fn(track_ref, comp_idx, src_track, tap_pt)
+                result_native["sidechain_routing"] = route_res
+                result_native["mode"] = "true_sidechain"
+                warnings.extend(route_res.get("warnings", []))
+            except Exception as exc:
+                fallback_reason = str(exc)
+        else:
+            fallback_reason = "Device routing callback unavailable."
+
+        if fallback_reason is not None and bool(controls.get("fallback_to_pump_duck", True)):
+            pd_controls = {
+                "duck_amount": controls.get("duck_amount", 50.0),
+                "rate": controls.get("rate", "1/4"),
+                "shape": controls.get("shape", "smooth"),
+            }
+            if "active_slots" in controls:
+                pd_controls["active_slots"] = controls["active_slots"]
+            if "bypass_slots" in controls:
+                pd_controls["bypass_slots"] = controls["bypass_slots"]
+            fb = apply_semantic_chain(
+                track_ref=track_ref,
+                chain_type="pump_duck",
+                controls=pd_controls,
+                get_track_detail_fn=get_track_detail_fn,
+                search_uri_fn=search_uri_fn,
+                load_device_fn=load_device_fn,
+                set_params_fn=set_params_fn,
+                write_clip_auto_fn=write_clip_auto_fn,
+                bpm=bpm,
+            )
+            fb["requested_chain_type"] = "sidechain_duck"
+            fb["mode"] = "pump_duck_fallback"
+            fb["fallback_reason"] = fallback_reason
+            fb["warnings"] = list(fb.get("warnings", [])) + [
+                f"True sidechain routing failed ({fallback_reason}); fell back to Auto Pan `pump_duck`."
+            ]
+            return fb
+        if fallback_reason is not None:
+            warnings.append(f"True sidechain routing failed: {fallback_reason}")
+
+    # Optional batch source sends for `space_send`
+    if chain_type == "space_send" and controls.get("source_sends") and set_mixer_fn is not None:
+        raw_sends = controls["source_sends"]
+        send_key = str(track_ref)
+        if send_key.lower().startswith("return:"):
+            send_key = send_key.split(":", 1)[1]
+        elif detail.get("kind") == "return" and detail.get("index") is not None:
+            send_key = str(detail["index"])
+        if isinstance(raw_sends, dict):
+            updates = [
+                {"track_ref": src_t, "sends": {send_key: val}}
+                for src_t, val in raw_sends.items()
+            ]
+            if updates:
+                try:
+                    result_native["sends_applied"] = set_mixer_fn(updates)
+                except Exception as exc:
+                    warnings.append(f"Could not apply space_send source_sends: {exc}")
+
+    # Optional bus output routing for `bus_glue`
+    if chain_type == "bus_glue" and controls.get("source_tracks") and set_track_routing_fn is not None:
+        bus_name = str(detail.get("name") or track_ref)
+        routed_sources: list[str] = []
+        try:
+            set_track_routing_fn(track_ref, None, "in")
+        except Exception as exc:
+            warnings.append(f"Could not set monitor_state='in' on bus '{bus_name}': {exc}")
+        for src_t in controls["source_tracks"]:
+            try:
+                set_track_routing_fn(src_t, bus_name, None)
+                routed_sources.append(str(src_t))
+            except Exception as exc:
+                warnings.append(f"Could not route '{src_t}' to bus '{bus_name}': {exc}")
+        result_native["routed_source_tracks"] = routed_sources
     if chain_type == "pump_duck" and "[AI:PD] Auto Pan" in device_indices:
         ap_idx = device_indices["[AI:PD] Auto Pan"]
         ap_norm = native_plan.get("[AI:PD] Auto Pan", {}).get("normalized", {})

@@ -1,0 +1,60 @@
+key: melodic_techno
+name: Melodic Techno
+slug: melodic-techno
+category: 四拍舞曲 / 复古
+aliases: [techno]
+bpm_range: [124, 134]
+bpm_sweet_spot: 128
+bpm_note: "4/4 time"
+recommended_keys: ["F# Minor", "C# Minor", "D Minor", "G Phrygian", "A Harmonic Minor"]
+typical_structure:
+  - "`DJ Intro` (Bars 1–17, 16 bars): Punchy 909 kick + rumble sub + crisp 16th hats"
+  - "`Tension Build` (Bars 17–49, 32 bars): Hypnotic 16th dark arpeggio slowly opening via `filter_sweep`"
+  - "`Main Breakdown` (Bars 49–65, 16 bars): Strip kick, emotional string/pad tension + `buildup_snare_roll` + `riser_sweep`"
+  - "`Peak Drop` (Bars 65–97, 32 bars): Full 4/4 kick + rumble + open arpeggio + brassy lead stabs"
+  - "`Outro` (Bars 97–113, 16 bars): Close arpeggio filter down, ride drums out"
+production_tips:
+  - "Drums: `generate_pattern_clip(pattern_type='four_on_floor_drums', params={'style': 'melodic_techno'}, humanize='tight_electronic')`."
+  - "Hypnotic 16th Arp: `pattern_type='arpeggio'` (`pattern='up'`, `rate='1/16'`, `accent_every=3`) + 8-bar `filter_sweep` opening."
+  - "Rumble / Sub: `pattern_type='bassline'` (`pocket='rolling_16th'`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=65`)."
+progressions:
+  - {name: "Hypnotic Pedal i-i-i-VII", degrees: [0, 0, 0, 6], weight: 1.5, extensions: "sus", pedal_bass: true}
+  - {name: "Afterlife i-VI-i-VII", degrees: [0, 5, 0, 6], weight: 1.3, extensions: "7th", pedal_bass: true}
+  - {name: "Dark Lift i-i-VI-v", degrees: [0, 0, 5, 4], weight: 1.1, extensions: "7th"}
+  - {name: "Tension i-iv-i-VII", degrees: [0, 3, 0, 6], weight: 1.0, extensions: "sus"}
+  - {name: "Epic Build VI-VII-i-i", degrees: [5, 6, 0, 0], weight: 1.0, extensions: "7th"}
+sketch:
+  bpm: 128
+  root: "F#"
+  scale: "Minor"
+  drum_pattern: "four_on_floor_drums"
+  drum_params: {style: "melodic_techno"}
+  chord_rhythm: "sustain"
+  voicing_styles: ["shell", "lush", "wide"]
+  bass_pockets: ["rolling_16th", "avoid_kick", "syncopated"]
+  bass_style: "octave_drive"
+  humanize_drums: "tight_electronic"
+  humanize_keys: "tight_electronic"
+sound_keywords:
+  Drums: ["909", "Techno", "Minimal", "Industrial", "Club"]
+  Arp / Lead: ["Meld", "Wavetable", "Acid", "Dark Arp", "Pluck", "Lead"]
+  Bass / Rumble: ["Sub Bass", "Techno Bass", "Rumble", "Analog Bass"]
+  FX: ["Roar", "Drum Buss", "Auto Filter", "Hybrid Reverb", "Echo"]
+headroom_guide: "Kick/Drums `-5 dB`, Sub/Rumble `-7 dB`, Dark Arp `-9 dB`, Pad `-12 dB`, Lead `-8.5 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=30`, `warmth=35`, `punch=65`, `stereo_width=95`)"
+  - "`Rumble / Sub`: `channel_strip` (`low_cut_hz=28`, `warmth=40`, `stereo_width=0`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=65`)"
+  - "`Arp / Pad`: `channel_strip` (`low_cut_hz=160`, `warmth=25`, `presence=1.0`, `stereo_width=125`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=50`)"
+  - "`Master`: `master_chain` (`glue=50`, `air=1.0`, `loudness=58`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -11.0
+  lufs_max: -6.5
+  true_peak_max: -1.0
+  crest_min: 5.0
+  sub_max_pct: 34.0
+  bass_min_pct: 22.0
+  bass_max_pct: 50.0
+  low_mid_max_pct: 26.0
+  high_min_pct: 6.0
+  high_max_pct: 25.0
+  spectral_tilt_target: -3.1

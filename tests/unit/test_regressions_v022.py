@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from ableton_agent import __version__
 from ableton_agent.audio.analyzer import analyze_audio_array
 from ableton_agent.browser_index.store import BrowserIndexStore
 from ableton_agent.cli import main as cli_main
@@ -528,4 +529,4 @@ def test_song_settings_validation_units_and_cli_uninstall(tmp_path):
     (rs_root / "AbletonAgent" / "stray.py").write_text("# stray", encoding="utf-8")
     rs_ok, rs_msg = check_remote_script_sync(rs_root / "AbletonAgent")
     assert rs_ok is False and "extra=1" in rs_msg
-    assert read_source_script_version() == "0.2.2"
+    assert read_source_script_version() == __version__

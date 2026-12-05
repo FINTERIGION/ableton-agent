@@ -1,8 +1,8 @@
 {
   "name": "ableton-producer",
   "displayName": "Ableton Live 12 AI Producer",
-  "version": "0.2.2",
-  "description": "AI music production & arrangement partner for Ableton Live 12 Suite across 10 electronic/modern genres (Lo-fi, Chillstep, Dubstep, Future Bass, House, Synthwave, Techno, UKG, Liquid DnB, Ambient) with deterministic MIDI pattern generators, Wobble automation, OTT/ChannelStrip/Master semantic chains, and Windows WASAPI self-listening.",
+  "version": "0.3.0",
+  "description": "AI music producer & mix engineer for Ableton Live 12 Suite across 10+ genres (user-editable YAML) with Viterbi voice-leading, motif/bassline/phrased-drum engines, A/B/C sketch workflows, true sidechain, stem masking diagnostics, reference matching, closed-loop mastering, and specialist subagents.",
   "author": "Yuchao Feng",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

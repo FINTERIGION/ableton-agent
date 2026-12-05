@@ -1,0 +1,59 @@
+key: ambient
+name: Ambient / Score
+slug: ambient
+category: Chill / 氛围
+aliases: [game_score, score, cinematic]
+bpm_range: [65, 100]
+bpm_sweet_spot: 76
+bpm_note: "4/4 or 3/4 time"
+recommended_keys: ["D Dorian", "F Lydian", "A Minor", "C Major", "E Phrygian"]
+typical_structure:
+  - "`Mist Intro` (Bars 1–9, 8 bars): Evolving drone pad + subtle field/vinyl texture"
+  - "`Theme A` (Bars 9–25, 16 bars): Sparse felt piano / bell motif + slow `arpeggio` (`rate='1/4'`)"
+  - "`Swell / Climax` (Bars 25–41, 16 bars): Layered strings/pads + deep sub drone + long `filter_sweep` opening"
+  - "`Resolve / Outro` (Bars 41–57, 16 bars): Strip sub & top arp, let Hybrid Reverb tails decay"
+production_tips:
+  - "Favor open fifths, `sus2`, `add9`, and `maj7` voice-led pads (`pattern_type='chords'`, `rhythm='sustain'`, `voicing_style='wide'`, `humanize='chillstep_lush'`)."
+  - "Automate evolving pad brightness with `write_clip_automation(..., template='filter_sweep', template_params={'direction': 'arch', 'curve': 's_curve'})`."
+  - "Use `apply_semantic_chain('return:0', 'space_send', {'decay_sec': 4.5, 'low_cut_hz': 260, 'source_sends': {'Pads': -8.0}})` for clean cinematic space."
+progressions:
+  - {name: "Open Drift I-IV-I-V", degrees: [0, 3, 0, 4], weight: 1.3, extensions: "sus", pedal_bass: true}
+  - {name: "Cinematic i-VI-III-iv", degrees: [0, 5, 2, 3], weight: 1.2, extensions: "9th"}
+  - {name: "Lydian Shimmer I-II-vi-V", degrees: [0, 1, 5, 4], weight: 1.2, extensions: "9th"}
+  - {name: "Horizon IV-I-vi-V", degrees: [3, 0, 5, 4], weight: 1.1, extensions: "sus"}
+  - {name: "Stillness i-III-VI-VII", degrees: [0, 2, 5, 6], weight: 1.0, extensions: "9th"}
+sketch:
+  bpm: 76
+  root: "D"
+  scale: "Lydian"
+  drum_pattern: "boombap_drums"
+  drum_params: {hat_rate: "1/8", ghost_notes: false}
+  chord_rhythm: "sustain"
+  voicing_styles: ["wide", "lush", "drop2"]
+  bass_pockets: ["reese_sustain", "reese_sustain", "lock_kick"]
+  bass_style: "reese"
+  humanize_drums: "chillstep_lush"
+  humanize_keys: "chillstep_lush"
+sound_keywords:
+  Pads / Drones: ["Ambient", "Evolving", "Pad", "Strings", "Drone", "Meld", "Wavetable"]
+  Keys / Plucks: ["Felt", "Upright", "Grand Piano", "Bell", "Mallet", "Kalimba"]
+  Sub / Weight: ["Deep Sub", "Warm Sub", "Sine Bass"]
+  Space FX: ["Hybrid Reverb", "Shimmer", "Spectral", "Echo", "Auto Filter"]
+headroom_guide: "Pad `-11 dB`, Keys/Motif `-9 dB`, Sub Drone `-13 dB`, Texture `-16 dB`, Percussion `-12 dB`"
+mixing_defaults:
+  - "`Pads`: `channel_strip` (`low_cut_hz=120`, `warmth=20`, `presence=-1.0`, `stereo_width=135`)"
+  - "`Keys/Motif`: `channel_strip` (`low_cut_hz=150`, `warmth=25`, `stereo_width=110`)"
+  - "`Sub`: `channel_strip` (`low_cut_hz=28`, `warmth=15`, `stereo_width=0`)"
+  - "`Master`: `master_chain` (`glue=15`, `air=0.5`, `loudness=20`, `ceiling_db=-1.0`) — preserve wide cinematic dynamics"
+acoustic_targets:
+  lufs_min: -20.0
+  lufs_max: -13.0
+  true_peak_max: -1.0
+  crest_min: 9.0
+  sub_max_pct: 25.0
+  bass_min_pct: 12.0
+  bass_max_pct: 42.0
+  low_mid_max_pct: 36.0
+  high_min_pct: 2.0
+  high_max_pct: 22.0
+  spectral_tilt_target: -4.2

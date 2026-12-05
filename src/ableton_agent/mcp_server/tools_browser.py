@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ableton_agent.browser_index.scanner import sync_browser_index as run_sync
 from ableton_agent.mcp_server.context import MCPServer, ServiceContext, run_tool
+from ableton_agent.music.sound_sculpt import build_sound_sculpt_plan
 
 
 def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
@@ -201,5 +204,103 @@ def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 },
                 timeout_sec=10.0,
             )
+
+        return run_tool(_op)
+
+    @mcp.tool()
+    def sculpt_sound(
+        track_ref: int | str,
+        controls: dict[str, Any],
+        device_ref: int | str | None = None,
+        mode: str = "absolute",
+    ) -> str:
+        """Shape instrument/synth timbre using human semantic knobs instead of hunting raw parameter names.
+        Supports Live 12 Suite synths (Wavetable, Drift, Operator, Meld, Simpler, Sampler, Analog, Electric)
+        plus automatic fuzzy parameter matching on Racks/VSTs.
+        controls (0..100 in mode='absolute', or -100..+100 delta in mode='relative'):
+          brightness, resonance, attack, release, grit, width, movement, output_db (-24..+6 dB).
+        When device_ref is omitted, automatically targets the first instrument/device on the track.
+        """
+
+        def _op():
+            target_dev: int | str = 0 if device_ref is None else device_ref
+            detail = ctx.client.send_command(
+                "get_track_detail", {"track_ref": track_ref}, timeout_sec=10.0
+            )
+            devs = list(detail.get("devices") or [])
+            if not devs:
+                raise ValueError(f"Track {track_ref!r} has no loaded devices to sculpt.")
+
+            matched_dev = None
+            if device_ref is None:
+                matched_dev = devs[0]
+                target_dev = int(matched_dev["index"])
+            elif isinstance(device_ref, int) or str(device_ref).isdigit():
+                idx_val = int(device_ref)
+                matched_dev = next((d for d in devs if int(d["index"]) == idx_val), None)
+            else:
+                q_low = str(device_ref).strip().lower()
+                matched_dev = next(
+                    (d for d in devs if q_low in str(d.get("name", "")).lower()),
+                    None,
+                )
+            if matched_dev is None:
+                raise ValueError(f"Device {device_ref!r} not found on track {track_ref!r}.")
+
+            p_res = ctx.client.send_command(
+                "get_device_params",
+                {"track_ref": track_ref, "device_ref": target_dev, "limit": 128, "only_enabled": True},
+                timeout_sec=10.0,
+            )
+            dev_params = list(p_res.get("parameters") or [])
+            cls_name = str(matched_dev.get("class_name", ""))
+
+            plan = build_sound_sculpt_plan(
+                class_name=cls_name,
+                dev_params=dev_params,
+                controls=controls,
+                mode=mode,
+            )
+            applied: list[dict[str, Any]] = []
+            warnings: list[str] = []
+
+            if plan["raw_updates"]:
+                res_raw = ctx.client.send_command(
+                    "set_device_params",
+                    {
+                        "track_ref": track_ref,
+                        "device_ref": target_dev,
+                        "params": plan["raw_updates"],
+                        "normalized": False,
+                    },
+                    timeout_sec=10.0,
+                )
+                applied.extend(res_raw.get("applied", []))
+                warnings.extend(res_raw.get("warnings", []))
+
+            if plan["normalized_updates"]:
+                res_norm = ctx.client.send_command(
+                    "set_device_params",
+                    {
+                        "track_ref": track_ref,
+                        "device_ref": target_dev,
+                        "params": plan["normalized_updates"],
+                        "normalized": True,
+                    },
+                    timeout_sec=10.0,
+                )
+                applied.extend(res_norm.get("applied", []))
+                warnings.extend(res_norm.get("warnings", []))
+
+            return {
+                "track_ref": track_ref,
+                "device_name": matched_dev.get("name"),
+                "class_name": cls_name,
+                "mode": mode,
+                "matched": plan["matched"],
+                "unmatched_controls": plan["unmatched_controls"],
+                "applied": applied,
+                "warnings": warnings,
+            }
 
         return run_tool(_op)

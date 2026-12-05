@@ -1,0 +1,62 @@
+key: dubstep
+name: Dubstep / Melodic Dubstep
+slug: dubstep
+category: 重低音 / Drop
+aliases: [melodic_dubstep, riddim, brostep]
+bpm_range: [140, 150]
+bpm_sweet_spot: 140
+bpm_note: "Half-Time 4/4"
+recommended_keys: ["F Minor", "D Minor", "E Phrygian", "G Minor", "C# Minor"]
+typical_structure:
+  - "`Intro` (Bars 1–17, 16 bars): Dark cinematic pad + sparse motif + sub tension"
+  - "`Build-Up` (Bars 17–25, 8 bars): `buildup_snare_roll` (`pre_drop_gap_beats=1.0`) + `riser` + `riser_sweep` (`pre_drop_cut_beats=1.0`)"
+  - "`Drop 1` (Bars 25–41, 16 bars): Heavy Half-Time kick/snare + multi-rate Wobble/Growl Bass + mono Sub + wide `supersaw_chords`"
+  - "`Breakdown` (Bars 41–57, 16 bars): Strip heavy bass, orchestral/piano chords + vocal atmosphere"
+  - "`Build 2 & Drop 2` (Bars 57–81, 24 bars): Switch-up wobble rhythms (`1/8T` triplet fills + `1/16` stabs)"
+  - "`Outro` (Bars 81–89, 8 bars): Pad decay + sub release"
+production_tips:
+  - "Drums: `halftime_drums(style='dubstep')` + Build-Up `buildup_snare_roll(pre_drop_gap_beats=1.0)` (add `pitch_ramp_semitones=12` on standalone Simpler snare) + `riser` auto-sweep."
+  - "Wobble / Growl Bass: automate `Auto Filter` `Frequency` via `write_clip_automation(template='wobble', template_params={'waveform': 'sharkfin', 'rate_sequence': [{'bars': 1, 'rate': '1/4'}, {'bars': 1, 'rate': '1/8'}, {'bars': 1, 'rate': '1/8T'}, {'bars': 1, 'rate': '1/16'}]})`."
+  - "Melodic Dubstep Supersaws: `supersaw_chords(rhythm='melodic_dubstep_swell', voicing_style='wide')`."
+progressions:
+  - {name: "Melodic Drop i-VI-III-VII", degrees: [0, 5, 2, 6], weight: 1.4, extensions: "7th"}
+  - {name: "Heavy Pedal i-i-VI-VII", degrees: [0, 0, 5, 6], weight: 1.2, extensions: "triad", pedal_bass: true}
+  - {name: "Dark Tension i-ii-i-VII", degrees: [0, 1, 0, 6], weight: 1.0, extensions: "triad"}
+  - {name: "Epic i-VII-VI-V", degrees: [0, 6, 5, 4], weight: 1.1, extensions: "7th"}
+  - {name: "Brooding i-iv-VI-V", degrees: [0, 3, 5, 4], weight: 0.9, extensions: "7th"}
+sketch:
+  bpm: 140
+  root: "F"
+  scale: "Minor"
+  drum_pattern: "halftime_drums"
+  drum_params: {style: "dubstep", hat_rate: "1/8"}
+  chord_rhythm: "melodic_dubstep_swell"
+  voicing_styles: ["wide", "lush", "drop2"]
+  bass_pockets: ["reese_sustain", "lock_kick", "syncopated"]
+  bass_style: "reese"
+  humanize_drums: "halftime_heavy"
+  humanize_keys: "tight_electronic"
+sound_keywords:
+  Drums: ["Dubstep", "Heavy", "Trap", "808", "Electronic"]
+  Bass / Growl: ["Wobble", "Growl", "Wavetable", "Operator", "Meld", "Reese", "Sub Bass"]
+  Melodic Layers: ["Supersaw", "Choir", "Strings", "Piano", "Pluck"]
+  Sound Design FX: ["OTT", "Multiband Dynamics", "Drum Buss", "Roar", "Corpus", "Erosion", "Auto Filter"]
+headroom_guide: "Drums `-4.5 dB`, Sub Bass `-6 dB`, Wobble/Growl Mid Bass `-7.5 dB`, Melodic Supersaws `-10 dB`, Riser/FX `-12 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=32`, `warmth=35`, `punch=75`, `stereo_width=95`)"
+  - "`Mono Sub`: `channel_strip` (`low_cut_hz=28`, `warmth=30`, `stereo_width=0`)"
+  - "`Wobble / Growl Bass`: `channel_strip` (`low_cut_hz=110`, `warmth=45`, `presence=2.0`, `stereo_width=115`) + `ott_polish` (`amount=65`, `low_cut_hz=110`, `high_tame_db=-1.0`, `output_db=-3.0`)"
+  - "`Melodic Supersaws`: `channel_strip` (`low_cut_hz=160`, `stereo_width=135`) + `ott_polish` (`amount=50`, `low_cut_hz=160`, `output_db=-2.0`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=65`)"
+  - "`Master`: `master_chain` (`glue=55`, `air=1.5`, `loudness=70`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -9.5
+  lufs_max: -5.5
+  true_peak_max: -1.0
+  crest_min: 4.5
+  sub_max_pct: 36.0
+  bass_min_pct: 20.0
+  bass_max_pct: 48.0
+  low_mid_max_pct: 26.0
+  high_min_pct: 8.0
+  high_max_pct: 32.0
+  spectral_tilt_target: -2.4

@@ -2,7 +2,7 @@
   "ableton-destructive-guard": {
     "PreToolUse": [
       {
-        "matcher": ".*(ableton|delete_track|batch_arrange|mcp).*",
+        "matcher": ".*(ableton|delete_track|delete_device|batch_arrange|set_song_settings|mcp).*",
         "hooks": [
           {
             "type": "command",

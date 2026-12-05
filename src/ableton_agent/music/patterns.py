@@ -7,7 +7,13 @@ import random
 import re
 from typing import Any
 
-from ableton_agent.music.scales import canonical_scale_name, scale_pitch_classes
+from ableton_agent.music.harmony import (
+    generate_chord_progression,
+    infer_chord_symbol_from_intervals,
+    voice_lead_progression,
+)
+from ableton_agent.music.melody import generate_bassline, generate_motif
+from ableton_agent.music.scales import SCALE_INTERVALS, canonical_scale_name, scale_pitch_classes
 from ableton_agent.music.units import beats_per_bar, parse_pitch, parse_root_note
 
 DRUM_PATTERN_TYPES: frozenset[str] = frozenset(
@@ -18,9 +24,12 @@ DRUM_PATTERN_TYPES: frozenset[str] = frozenset(
         "four_on_floor_drums",
         "ukg_2step_drums",
         "dnb_break_drums",
+        "boombap_drums",
     }
 )
-MELODIC_PATTERN_TYPES: frozenset[str] = frozenset({"supersaw_chords", "arpeggio", "riser"})
+MELODIC_PATTERN_TYPES: frozenset[str] = frozenset(
+    {"supersaw_chords", "chords", "arpeggio", "riser", "motif", "bassline", "ear_candy"}
+)
 PATTERN_TYPES: tuple[str, ...] = tuple(sorted(DRUM_PATTERN_TYPES | MELODIC_PATTERN_TYPES))
 
 GM_DRUM_DEFAULTS: dict[str, int] = {
@@ -68,6 +77,7 @@ _CHORD_QUALITY_INTERVALS: dict[str, tuple[int, ...]] = {
     "maj7": (0, 4, 7, 11),
     "m7": (0, 3, 7, 10),
     "min7": (0, 3, 7, 10),
+    "m(maj7)": (0, 3, 7, 11),
     "9": (0, 4, 7, 10, 14),
     "maj9": (0, 4, 7, 11, 14),
     "m9": (0, 3, 7, 10, 14),
@@ -78,12 +88,16 @@ _CHORD_QUALITY_INTERVALS: dict[str, tuple[int, ...]] = {
     "m11": (0, 3, 7, 10, 14, 17),
     "sus2": (0, 2, 7),
     "sus4": (0, 5, 7),
+    "7sus2": (0, 2, 7, 10),
+    "7sus4": (0, 5, 7, 10),
     "6": (0, 4, 7, 9),
     "m6": (0, 3, 7, 9),
     "dim": (0, 3, 6),
     "dim7": (0, 3, 6, 9),
     "m7b5": (0, 3, 6, 10),
     "aug": (0, 4, 8),
+    "7#5": (0, 4, 8, 10),
+    "maj7#5": (0, 4, 8, 11),
     "5": (0, 7),
 }
 
@@ -175,53 +189,129 @@ def parse_chord_symbol(symbol: str, default_octave: int = 3) -> dict[str, Any]:
     }
 
 
+def infer_chord_symbol(
+    root_pc: int,
+    intervals: tuple[int, ...] | list[int],
+    bass_pc: int | None = None,
+) -> str:
+    """Infer a standard human-readable chord symbol (e.g. 'Fm9', 'Dbmaj7/F') from root and intervals."""
+    return infer_chord_symbol_from_intervals(root_pc, intervals, bass_pc=bass_pc)
+
+
+def _select_in_scale_chord_pitches(
+    base: int,
+    scale_notes: list[int],
+    n_scale: int,
+) -> list[int]:
+    """Select musical chord tones strictly from `scale_notes` rooted at `base`."""
+    if not scale_notes:
+        return [base]
+    if n_scale == 7 and len(scale_notes) >= 5:
+        pitches = [scale_notes[0], scale_notes[2], scale_notes[4]]
+        if len(scale_notes) > 6:
+            pitches.append(scale_notes[6])
+        if len(scale_notes) > 8:
+            pitches.append(scale_notes[8])
+        return pitches
+
+    # Non-7-note scales (Pentatonic, Blues, Whole Tone, Diminished): pick consonant targets inside scale_notes
+    avail_by_iv = {p - base: p for p in scale_notes if 0 <= p - base <= 24}
+    chosen = [base]
+    target_groups = (
+        (3, 4, 5, 2),       # 3rd / sus color
+        (7, 6, 8, 5),       # 5th / dim5 / aug5
+        (10, 11, 9, 12),    # 7th / 6th / octave
+        (14, 15, 16, 17),   # 9th / upper color
+    )
+    for group in target_groups:
+        for iv in group:
+            cand = avail_by_iv.get(iv)
+            if cand is not None and cand not in chosen:
+                chosen.append(cand)
+                break
+    if len(chosen) < 3:
+        for p in scale_notes[1:]:
+            if p not in chosen:
+                chosen.append(p)
+            if len(chosen) >= 3:
+                break
+    return sorted(chosen)
+
+
 def default_progression_for_scale(
     root_note: int | str | None,
     scale_name: str | None,
     bars: int = 4,
 ) -> list[dict[str, Any]]:
-    """Build a lush diatonic 7th/9th chord progression matching the active key/scale."""
+    """Build a lush diatonic 7th/9th chord progression strictly matching the active key/scale."""
     root_pc = parse_root_note(root_note) if root_note is not None else 5  # F default
     canon_scale = canonical_scale_name(scale_name) if scale_name else "Minor"
+    scale_intervals = SCALE_INTERVALS[canon_scale]
+    n_scale = len(scale_intervals)
     allowed = scale_pitch_classes(root_pc, canon_scale)
 
-    is_major_family = canon_scale in ("Major", "Lydian", "Mixolydian", "Major Pentatonic")
-    # Scale degree semitone offsets for i - VI - III - VII (minor) or I - V - vi - IV (major)
-    if is_major_family:
-        degrees = [0, 7, 9, 5]
-    elif canon_scale == "Phrygian":
-        degrees = [0, 1, 3, 10]
-    elif canon_scale == "Dorian":
-        degrees = [0, 5, 10, 7]
+    # Choose scale-degree indices (guaranteed in-scale for all 15 Live 12 scales)
+    if canon_scale == "Chromatic":
+        degree_offsets = [0, 8, 3, 10]
+    elif n_scale == 7:
+        if canon_scale == "Lydian":
+            # I - II - vi - V (all 100% diatonic in Lydian with iconic #4 shimmer)
+            deg_indices = [0, 1, 5, 4]
+        elif canon_scale in ("Major", "Mixolydian"):
+            # I - V - vi - IV
+            deg_indices = [0, 4, 5, 3]
+        elif canon_scale == "Dorian":
+            # i - IV - VII - v
+            deg_indices = [0, 3, 6, 4]
+        elif canon_scale == "Phrygian":
+            # i - bII - bIII - bvii
+            deg_indices = [0, 1, 2, 6]
+        elif canon_scale == "Locrian":
+            # i° - bII - biii - bVI
+            deg_indices = [0, 1, 2, 5]
+        else:
+            # Minor / Harmonic Minor / Melodic Minor: i - VI - III - VII
+            deg_indices = [0, 5, 2, 6]
+        degree_offsets = [scale_intervals[i % n_scale] for i in deg_indices]
+    elif canon_scale == "Major Pentatonic":
+        deg_indices = [0, 3, 4, 1]
+        degree_offsets = [scale_intervals[i % n_scale] for i in deg_indices]
+    elif canon_scale == "Minor Pentatonic":
+        deg_indices = [0, 2, 3, 4]
+        degree_offsets = [scale_intervals[i % n_scale] for i in deg_indices]
+    elif canon_scale == "Blues":
+        # Avoid placing a chord root on the passing b5 (index 3)
+        deg_indices = [0, 2, 4, 5]
+        degree_offsets = [scale_intervals[i % n_scale] for i in deg_indices]
+    elif canon_scale == "Whole Tone":
+        deg_indices = [0, 2, 4, 1]
+        degree_offsets = [scale_intervals[i % n_scale] for i in deg_indices]
     else:
-        degrees = [0, 8, 3, 10]
+        # Half-Whole Diminished or any other symmetric scale
+        deg_indices = [0, 2, 4, 6]
+        degree_offsets = [scale_intervals[i % n_scale] for i in deg_indices]
 
-    def _build_diatonic_chord(deg_offset: int, bar_idx: int) -> dict[str, Any]:
+    def _build_diatonic_chord(deg_offset: int) -> dict[str, Any]:
         chord_root_pc = (root_pc + deg_offset) % 12
         base = 48 + chord_root_pc  # C3..B3
         if base > 57:
             base -= 12
-        # Pick diatonic 3rd, 5th, 7th, 9th
-        scale_notes = [p for p in range(base, base + 24) if (p % 12) in allowed]
-        if len(scale_notes) >= 5:
-            # Diatonic stack by skipping every other scale tone
-            pitches = [scale_notes[0], scale_notes[2], scale_notes[4]]
-            if len(scale_notes) > 6:
-                pitches.append(scale_notes[6])
-            if len(scale_notes) > 8:
-                pitches.append(scale_notes[8])
+        if canon_scale == "Chromatic":
+            pitches = [base, base + 3, base + 7, base + 10, base + 14]
         else:
-            pitches = [base, base + 7, base + 12]
+            scale_notes = [p for p in range(base, base + 26) if (p % 12) in allowed]
+            pitches = _select_in_scale_chord_pitches(base, scale_notes, n_scale)
+        intervals = tuple(p - base for p in pitches)
         return {
-            "symbol": f"deg_{bar_idx}",
+            "symbol": infer_chord_symbol(chord_root_pc, intervals, bass_pc=base % 12),
             "root_pc": chord_root_pc,
             "bass_pitch": base,
-            "intervals": tuple(p - base for p in pitches),
+            "intervals": intervals,
             "pitches": pitches,
         }
 
     count = max(1, int(math.ceil(bars)))
-    return [_build_diatonic_chord(degrees[i % len(degrees)], i) for i in range(count)]
+    return [_build_diatonic_chord(degree_offsets[i % len(degree_offsets)]) for i in range(count)]
 
 
 def infer_drum_map_from_pads(
@@ -317,7 +407,24 @@ def _resolve_chord_timeline(
     raw_chords = params.get("chords")
     if not raw_chords:
         bars_count = max(1, int(math.ceil(length_bars)))
-        prog = default_progression_for_scale(root_note, scale_name, bars=bars_count)
+        genre = params.get("genre")
+        prog_idx = params.get("progression_index")
+        color = float(params.get("color", 0.0))
+        if genre is not None or prog_idx is not None or color > 0.0:
+            prog_res = generate_chord_progression(
+                root_note=root_note,
+                scale_name=scale_name,
+                bars=bars_count,
+                genre=str(genre) if genre is not None else None,
+                color=color,
+                voicing_style=str(params.get("voicing_style", params.get("voicing_width", "lush"))),
+                include_bass_octave=bool(params.get("include_bass_octave", False)),
+                progression_index=int(prog_idx) if prog_idx is not None else None,
+                seed=int(params.get("seed", 42)),
+            )
+            prog = prog_res["chords"]
+        else:
+            prog = default_progression_for_scale(root_note, scale_name, bars=bars_count)
         timeline: list[dict[str, Any]] = []
         for idx, ch in enumerate(prog):
             sb = idx * bpb
@@ -366,6 +473,147 @@ def _resolve_chord_timeline(
         cursor = end_b
         idx += 1
     return timeline
+
+
+_FILL_STYLES: tuple[str, ...] = (
+    "snare_triplet",
+    "tom_cascade",
+    "hat_choke",
+    "kick_stutter",
+    "beat4_dropout",
+)
+
+
+def _apply_drum_phrase_fills(
+    notes: list[dict[str, Any]],
+    *,
+    total_beats: float,
+    bpb: float,
+    drum_map: dict[str, int],
+    params: dict[str, Any],
+    rng: random.Random,
+) -> tuple[list[dict[str, Any]], str]:
+    """Apply 4/8-bar drum phrasing: bar-4 micro-variation, bar-7 tension drop, and phrase-end fill."""
+    raw_fill = params.get("fill_style", "auto")
+    if params.get("fill_last_bar") is False:
+        raw_fill = "none"
+    fill_style = str(raw_fill).strip().lower()
+    if fill_style == "none" or bpb < 3.0:
+        return notes, "none"
+
+    n_bars = max(1, int(math.ceil(total_beats / bpb)))
+    if n_bars < 2:
+        return notes, "none"
+
+    phrase_bars = max(2, int(params.get("phrase_bars", 8 if n_bars >= 8 else 4)))
+    chosen_fill = fill_style if fill_style in _FILL_STYLES else rng.choice(_FILL_STYLES)
+
+    kick = drum_map["kick"]
+    snare = drum_map["snare"]
+    rim = drum_map["rim"]
+    chh = drum_map["closed_hat"]
+    ohh = drum_map["open_hat"]
+    perc = drum_map.get("perc")
+    hat_pitches = {chh, ohh}
+
+    out = list(notes)
+    for bar_idx in range(n_bars):
+        bar_start = bar_idx * bpb
+        pos_in_phrase = bar_idx % phrase_bars
+
+        # Mid-phrase micro-variation (bar 4 of an 8-bar phrase)
+        if phrase_bars >= 8 and pos_in_phrase == 3:
+            pick_t = bar_start + bpb - 0.5
+            extra_hat = _make_note(ohh, pick_t, 0.25, 76.0 + rng.uniform(-4.0, 4.0), total_beats=total_beats)
+            if extra_hat:
+                out.append(extra_hat)
+            ghost_p = rim if rng.random() < 0.5 else snare
+            extra_g = _make_note(ghost_p, bar_start + bpb - 0.25, 0.14, 56.0, total_beats=total_beats, probability=0.85)
+            if extra_g:
+                out.append(extra_g)
+
+        # Penultimate bar (bar 7 of an 8-bar phrase): subtract trailing hats for breathing anticipation
+        if phrase_bars >= 8 and pos_in_phrase == phrase_bars - 2:
+            cut_start = bar_start + bpb - 0.5
+            cut_end = bar_start + bpb
+            out = [
+                n
+                for n in out
+                if not (
+                    n["pitch"] in hat_pitches
+                    and cut_start - 1e-4 <= n["start_time"] < cut_end - 1e-4
+                )
+            ]
+
+        # Phrase-end fill (bar 4 of 4-bar, bar 8 of 8-bar, or final bar)
+        is_phrase_end = (pos_in_phrase == phrase_bars - 1) or (bar_idx == n_bars - 1)
+        if not is_phrase_end:
+            continue
+
+        fill_start = bar_start + bpb - 1.0
+        fill_end = bar_start + bpb
+        if chosen_fill == "beat4_dropout":
+            # Drop everything in final 0.75 beats except one sharp pickup hit
+            drop_from = bar_start + bpb - 0.75
+            out = [n for n in out if not (drop_from - 1e-4 <= n["start_time"] < fill_end - 1e-4)]
+            pickup = _make_note(rim, bar_start + bpb - 0.25, 0.16, 92.0, total_beats=total_beats)
+            if pickup:
+                out.append(pickup)
+        elif chosen_fill == "snare_triplet":
+            out = [
+                n
+                for n in out
+                if not (n["pitch"] in hat_pitches and fill_start - 1e-4 <= n["start_time"] < fill_end - 1e-4)
+            ]
+            for k in range(3):
+                nf = _make_note(
+                    snare,
+                    fill_start + k * (1.0 / 3.0),
+                    0.2,
+                    76.0 + k * 16.0,
+                    total_beats=total_beats,
+                )
+                if nf:
+                    out.append(nf)
+        elif chosen_fill == "tom_cascade":
+            out = [
+                n
+                for n in out
+                if not (n["pitch"] in hat_pitches and fill_start - 1e-4 <= n["start_time"] < fill_end - 1e-4)
+            ]
+            seq_pitches = (perc, snare, rim, snare) if perc is not None else (rim, snare, rim, snare)
+            for k, p_hit in enumerate(seq_pitches):
+                nf = _make_note(
+                    p_hit,
+                    fill_start + k * 0.25,
+                    0.18,
+                    74.0 + k * 11.0,
+                    total_beats=total_beats,
+                )
+                if nf:
+                    out.append(nf)
+        elif chosen_fill == "hat_choke":
+            out = [
+                n
+                for n in out
+                if not (n["pitch"] in hat_pitches and fill_start - 1e-4 <= n["start_time"] < fill_end - 1e-4)
+            ]
+            for p_hit, off, dur, vel in (
+                (ohh, 0.25, 0.35, 88.0),
+                (chh, 0.75, 0.12, 96.0),
+                (snare, 0.75, 0.16, 70.0),
+            ):
+                nf = _make_note(p_hit, fill_start + off, dur, vel, total_beats=total_beats)
+                if nf:
+                    out.append(nf)
+        else:  # kick_stutter
+            for p_hit, off, vel in ((kick, 0.5, 102.0), (kick, 0.75, 114.0), (snare, 0.75, 84.0)):
+                nf = _make_note(p_hit, fill_start + off, 0.18, vel, total_beats=total_beats)
+                if nf:
+                    out.append(nf)
+
+    out.sort(key=lambda n: (n["start_time"], n["pitch"]))
+    return out, chosen_fill
 
 
 def _gen_halftime_drums(
@@ -463,7 +711,7 @@ def _gen_halftime_drums(
             cursor += hat_step
             step_i += 1
 
-        if fill_last_bar and is_last and bpb >= 4.0:
+        if fill_last_bar and is_last and bpb >= 4.0 and str(params.get("fill_style", "")).strip().lower() == "legacy":
             for k, f_off in enumerate((3.25, 3.5, 3.75)):
                 nf = _make_note(
                     snare,
@@ -475,7 +723,10 @@ def _gen_halftime_drums(
                 if nf:
                     notes.append(nf)
 
-    return notes, {"style": style, "hat_rate": hat_rate}
+    notes, applied_fill = _apply_drum_phrase_fills(
+        notes, total_beats=total_beats, bpb=bpb, drum_map=drum_map, params=params, rng=rng
+    )
+    return notes, {"style": style, "hat_rate": hat_rate, "fill_style": applied_fill, "seed_used": seed}
 
 
 def _gen_trap_hats(
@@ -547,7 +798,12 @@ def _gen_trap_hats(
                 if nh:
                     notes.append(nh)
 
-    return notes, {"base_rate": base_rate, "roll_density": roll_density, "pitch_drops": pitch_drops}
+    return notes, {
+        "base_rate": base_rate,
+        "roll_density": roll_density,
+        "pitch_drops": pitch_drops,
+        "seed_used": seed,
+    }
 
 
 def _gen_buildup_snare_roll(
@@ -651,11 +907,17 @@ def _gen_supersaw_chords(
     scale_name: str | None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rhythm = str(params.get("rhythm", "future_bass_stabs")).strip().lower()
-    voicing_width = str(params.get("voicing_width", "wide")).strip().lower()
+    voicing_style = str(params.get("voicing_style", params.get("voicing_width", "wide"))).strip().lower()
     include_bass_octave = bool(params.get("include_bass_octave", False))
     base_vel = float(params.get("velocity", 92.0))
     gap = max(0.0, min(total_beats * 0.5, float(params.get("pre_drop_gap_beats", 0.0))))
     active_end = max(0.25, total_beats - gap)
+
+    reg_raw = params.get("register")
+    if isinstance(reg_raw, (list, tuple)) and len(reg_raw) == 2:
+        register = (int(reg_raw[0]), int(reg_raw[1]))
+    else:
+        register = (48, 76)
 
     timeline = _resolve_chord_timeline(
         params,
@@ -665,27 +927,31 @@ def _gen_supersaw_chords(
         scale_name=scale_name,
     )
 
-    notes: list[dict[str, Any]] = []
-    prev_top: int | None = None
+    # Solve globally smooth voice-leading across all chord segments via Viterbi DP
+    chords_seq = [seg["chord"] for seg in timeline]
+    voiced_seq = voice_lead_progression(
+        chords_seq,
+        voicing_style=voicing_style,
+        register=register,
+        include_bass_octave=include_bass_octave,
+    )
 
-    for seg in timeline:
+    notes: list[dict[str, Any]] = []
+    for seg, voiced in zip(timeline, voiced_seq, strict=False):
         s_b = seg["start_beat"]
         e_b = seg["end_beat"]
         if s_b >= active_end - 1e-4:
             break
         span = e_b - s_b
-        voiced = _voice_supersaw_chord(
-            seg["chord"],
-            voicing_width=voicing_width,
-            include_bass_octave=include_bass_octave,
-            prev_top=prev_top,
-        )
-        if voiced:
-            prev_top = max(voiced)
 
         hits: list[tuple[float, float, float]] = []
-        if rhythm in ("sustain", "chillstep_pad"):
-            hits.append((s_b, max(0.25, span - 0.05), base_vel - (8.0 if rhythm == "chillstep_pad" else 0.0)))
+        if rhythm in ("sustain", "chillstep_pad", "lofi_pad"):
+            hits.append((s_b, max(0.25, span - 0.05), base_vel - (8.0 if rhythm != "sustain" else 0.0)))
+        elif rhythm == "lofi_keys":
+            # Warm jazzy re-articulation on beat 1 and anticipated beat 3.5
+            hits.append((s_b, min(2.4, max(0.5, span - 0.05)), base_vel - 6.0))
+            if span >= 3.5:
+                hits.append((s_b + 2.5, max(0.4, span - 2.55), base_vel - 14.0))
         elif rhythm == "melodic_dubstep_swell":
             half = span * 0.5
             hits.append((s_b, max(0.25, half - 0.1), base_vel))
@@ -718,10 +984,19 @@ def _gen_supersaw_chords(
                 if n:
                     notes.append(n)
 
+    vl_moves = []
+    for a, b in zip(voiced_seq, voiced_seq[1:], strict=False):
+        k = min(len(a), len(b))
+        if k > 0:
+            vl_moves.append(sum(abs(x - y) for x, y in zip(a[-k:], b[-k:], strict=False)) / float(k))
+
     return notes, {
         "rhythm": rhythm,
-        "voicing_width": voicing_width,
+        "voicing_width": voicing_style,
+        "voicing_style": voicing_style,
         "chord_segments": len(timeline),
+        "chord_symbols": [seg["chord"]["symbol"] for seg in timeline],
+        "avg_voice_leading_semitones": round(sum(vl_moves) / len(vl_moves), 2) if vl_moves else 0.0,
         "pre_drop_gap_beats": gap,
     }
 
@@ -943,7 +1218,10 @@ def _gen_four_on_floor_drums(
                     if np_n:
                         notes.append(np_n)
 
-    return notes, {"style": style}
+    notes, applied_fill = _apply_drum_phrase_fills(
+        notes, total_beats=total_beats, bpb=bpb, drum_map=drum_map, params=params, rng=rng
+    )
+    return notes, {"style": style, "fill_style": applied_fill, "seed_used": seed}
 
 
 def _gen_ukg_2step_drums(
@@ -1002,7 +1280,10 @@ def _gen_ukg_2step_drums(
             if nh:
                 notes.append(nh)
 
-    return notes, {"style": "ukg_2step"}
+    notes, applied_fill = _apply_drum_phrase_fills(
+        notes, total_beats=total_beats, bpb=bpb, drum_map=drum_map, params=params, rng=rng
+    )
+    return notes, {"style": "ukg_2step", "fill_style": applied_fill, "seed_used": seed}
 
 
 def _gen_dnb_break_drums(
@@ -1063,7 +1344,166 @@ def _gen_dnb_break_drums(
             cursor += 0.25
             step_i += 1
 
-    return notes, {"style": "liquid_dnb", "include_ride": include_ride}
+    notes, applied_fill = _apply_drum_phrase_fills(
+        notes, total_beats=total_beats, bpb=bpb, drum_map=drum_map, params=params, rng=rng
+    )
+    return notes, {"style": "liquid_dnb", "include_ride": include_ride, "fill_style": applied_fill, "seed_used": seed}
+
+
+def _gen_boombap_drums(
+    *,
+    total_beats: float,
+    bpb: float,
+    params: dict[str, Any],
+    drum_map: dict[str, int],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Dusty Lo-fi Hip-Hop / Boom-Bap Dilla pocket drum generator."""
+    seed = int(params.get("seed", 42))
+    rng = random.Random(seed)
+    hat_rate = str(params.get("hat_rate", "1/8")).strip()
+    hat_step = _RATE_TO_BEATS.get(hat_rate, 0.5)
+    ghost_notes = bool(params.get("ghost_notes", True))
+
+    kick = drum_map["kick"]
+    snare = drum_map["snare"]
+    rim = drum_map["rim"]
+    chh = drum_map["closed_hat"]
+    ohh = drum_map["open_hat"]
+
+    kick_variants = (
+        ((0.0, 106.0), (1.75, 76.0), (2.5, 96.0)),
+        ((0.0, 108.0), (2.5, 98.0), (3.25, 74.0)),
+        ((0.0, 106.0), (1.5, 82.0), (2.75, 92.0)),
+    )
+    base_k_a = rng.choice(kick_variants)
+    base_k_b = rng.choice(kick_variants)
+
+    notes: list[dict[str, Any]] = []
+    n_bars = max(1, int(math.ceil(total_beats / bpb)))
+    for bar_idx in range(n_bars):
+        bar_start = bar_idx * bpb
+        k_hits = base_k_a if bar_idx % 2 == 0 else base_k_b
+        for k_off, vel in k_hits:
+            if k_off < bpb:
+                nk = _make_note(kick, bar_start + k_off, 0.25, vel + rng.uniform(-3.0, 3.0), total_beats=total_beats)
+                if nk:
+                    notes.append(nk)
+
+        # Backbeat snare + subtle rimshot on beats 2 & 4
+        for s_off in (1.0, 3.0):
+            if s_off < bpb:
+                ns = _make_note(snare, bar_start + s_off, 0.25, 92.0 + rng.uniform(-4.0, 4.0), total_beats=total_beats)
+                if ns:
+                    notes.append(ns)
+                if rim != snare:
+                    nr = _make_note(rim, bar_start + s_off, 0.2, 62.0, total_beats=total_beats, probability=0.7)
+                    if nr:
+                        notes.append(nr)
+
+        if ghost_notes:
+            for g_off in (0.75, 2.25, 3.75):
+                if g_off < bpb:
+                    ng = _make_note(
+                        snare if g_off != 2.25 else rim,
+                        bar_start + g_off,
+                        0.14,
+                        44.0 + rng.uniform(-4.0, 4.0),
+                        total_beats=total_beats,
+                        probability=0.68,
+                    )
+                    if ng:
+                        notes.append(ng)
+
+        cursor = 0.0
+        step_i = 0
+        while cursor < bpb - 1e-4:
+            is_open = (bar_idx % 2 == 1) and abs(cursor - 3.5) < 0.05
+            base_v = 74.0 if step_i % 2 == 0 else 50.0
+            nh = _make_note(
+                ohh if is_open else chh,
+                bar_start + cursor,
+                0.22 if is_open else min(0.18, hat_step * 0.8),
+                base_v + rng.uniform(-5.0, 5.0),
+                total_beats=total_beats,
+                velocity_deviation=5.0,
+            )
+            if nh:
+                notes.append(nh)
+            cursor += hat_step
+            step_i += 1
+
+    notes, applied_fill = _apply_drum_phrase_fills(
+        notes, total_beats=total_beats, bpb=bpb, drum_map=drum_map, params=params, rng=rng
+    )
+    return notes, {"style": "boombap", "hat_rate": hat_rate, "fill_style": applied_fill, "seed_used": seed}
+
+
+def _gen_ear_candy(
+    *,
+    total_beats: float,
+    bpb: float,
+    params: dict[str, Any],
+    root_note: int | str | None,
+    scale_name: str | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Generate sparse phrase-boundary ear-candy accents (downbeat impact, bar-4/8 shimmer/pickup)."""
+    seed = int(params.get("seed", 42))
+    rng = random.Random(seed)
+    density = max(0.1, min(1.0, float(params.get("density", 0.5))))
+    prob = max(0.2, min(1.0, float(params.get("probability", 0.85))))
+    base_vel = float(params.get("velocity", 84.0))
+
+    root_pc = parse_root_note(root_note) if root_note is not None else 5
+    canon_scale = canonical_scale_name(scale_name) if scale_name else "Minor"
+    allowed = scale_pitch_classes(root_pc, canon_scale)
+    high_tones = [p for p in range(60, 86) if (p % 12) in allowed]
+    if not high_tones:
+        high_tones = [60 + root_pc, 67 + root_pc, 72 + root_pc]
+    root_hi = next((p for p in high_tones if p % 12 == root_pc), high_tones[0])
+
+    notes: list[dict[str, Any]] = []
+    n_bars = max(1, int(math.ceil(total_beats / bpb)))
+
+    # Bar 1 downbeat impact/bell shimmer
+    n0 = _make_note(root_hi, 0.0, min(2.0, total_beats), base_vel, total_beats=total_beats, probability=1.0)
+    if n0:
+        notes.append(n0)
+
+    for bar_idx in range(n_bars):
+        bar_start = bar_idx * bpb
+        # Bar 4 / Bar 8 turnaround sparkle & reverse-pickup accents
+        if (bar_idx + 1) % 4 == 0 and bpb >= 3.0:
+            pickup_count = 3 if density >= 0.6 else 2
+            pool = rng.sample(high_tones, k=min(pickup_count, len(high_tones)))
+            for k, p in enumerate(sorted(pool)):
+                off = bpb - 0.25 * (pickup_count - k)
+                ne = _make_note(
+                    p,
+                    bar_start + off,
+                    0.35,
+                    base_vel - 14.0 + k * 7.0,
+                    total_beats=total_beats,
+                    probability=prob,
+                    velocity_deviation=5.0,
+                )
+                if ne:
+                    notes.append(ne)
+        elif density >= 0.55 and bar_idx % 2 == 1 and bpb >= 3.0:
+            # Subtle mid-phrase vocal/bell answer on beat 3.5
+            p = rng.choice(high_tones)
+            ne = _make_note(
+                p,
+                bar_start + bpb - 0.5,
+                0.45,
+                base_vel - 18.0,
+                total_beats=total_beats,
+                probability=prob * 0.85,
+                velocity_deviation=6.0,
+            )
+            if ne:
+                notes.append(ne)
+
+    return notes, {"density": density, "probability": prob, "seed_used": seed}
 
 
 def generate_pattern(
@@ -1100,6 +1540,8 @@ def generate_pattern(
             notes, meta = _gen_four_on_floor_drums(total_beats=total_beats, bpb=bpb, params=cfg, drum_map=drum_map)
         elif ptype == "ukg_2step_drums":
             notes, meta = _gen_ukg_2step_drums(total_beats=total_beats, bpb=bpb, params=cfg, drum_map=drum_map)
+        elif ptype == "boombap_drums":
+            notes, meta = _gen_boombap_drums(total_beats=total_beats, bpb=bpb, params=cfg, drum_map=drum_map)
         else:  # dnb_break_drums
             notes, meta = _gen_dnb_break_drums(total_beats=total_beats, bpb=bpb, params=cfg, drum_map=drum_map)
         if pads:
@@ -1112,6 +1554,9 @@ def generate_pattern(
             skipped = [r for r in ("crash", "perc") if r not in drum_map]
             if skipped:
                 meta["skipped_missing_roles"] = skipped
+        if "seed_used" not in meta:
+            meta = dict(meta)
+            meta["seed_used"] = int(cfg.get("seed", 42))
         return {
             "pattern_type": ptype,
             "is_drum": True,
@@ -1121,7 +1566,7 @@ def generate_pattern(
             "metadata": meta,
         }
 
-    if ptype == "supersaw_chords":
+    if ptype in ("supersaw_chords", "chords"):
         notes, meta = _gen_supersaw_chords(
             total_beats=total_beats, bpb=bpb, params=cfg, root_note=root_note, scale_name=scale_name
         )
@@ -1129,11 +1574,42 @@ def generate_pattern(
         notes, meta = _gen_arpeggio(
             total_beats=total_beats, bpb=bpb, params=cfg, root_note=root_note, scale_name=scale_name
         )
+    elif ptype == "motif":
+        timeline = _resolve_chord_timeline(
+            cfg, length_bars=length_bars, bpb=bpb, root_note=root_note, scale_name=scale_name
+        )
+        notes, meta = generate_motif(
+            total_beats=total_beats,
+            bpb=bpb,
+            timeline=timeline,
+            root_note=root_note,
+            scale_name=scale_name,
+            params=cfg,
+        )
+    elif ptype == "bassline":
+        timeline = _resolve_chord_timeline(
+            cfg, length_bars=length_bars, bpb=bpb, root_note=root_note, scale_name=scale_name
+        )
+        notes, meta = generate_bassline(
+            total_beats=total_beats,
+            bpb=bpb,
+            timeline=timeline,
+            root_note=root_note,
+            scale_name=scale_name,
+            params=cfg,
+        )
+    elif ptype == "ear_candy":
+        notes, meta = _gen_ear_candy(
+            total_beats=total_beats, bpb=bpb, params=cfg, root_note=root_note, scale_name=scale_name
+        )
     else:  # riser
         notes, meta = _gen_riser(
             total_beats=total_beats, bpb=bpb, params=cfg, root_note=root_note, scale_name=scale_name
         )
 
+    if "seed_used" not in meta:
+        meta = dict(meta)
+        meta["seed_used"] = int(cfg.get("seed", 42))
     return {
         "pattern_type": ptype,
         "is_drum": False,

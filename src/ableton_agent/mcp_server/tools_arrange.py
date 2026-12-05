@@ -62,7 +62,10 @@ def register_arrange_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             }
             if expected_revision is not None:
                 payload["expected_revision"] = expected_revision
-            return ctx.client.send_command("batch_arrange", payload, timeout_sec=30.0)
+            res = ctx.client.send_command("batch_arrange", payload, timeout_sec=30.0)
+            if int(res.get("stamped_clips", 0)) > 0:
+                ctx.update_guard_state(arrangement_clip_count=int(res["stamped_clips"]))
+            return res
 
         return run_tool(_op)
 

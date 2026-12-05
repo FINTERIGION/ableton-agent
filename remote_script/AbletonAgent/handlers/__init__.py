@@ -12,6 +12,7 @@ COMMANDS = {
     "redo": (meta.handle_redo, False),
     # Song & Transport
     "get_project_overview": (song.handle_get_project_overview, False),
+    "get_musical_context": (song.handle_get_musical_context, False),
     "set_song_settings": (song.handle_set_song_settings, True),
     "set_locators": (song.handle_set_locators, False),
     "play_section": (song.handle_play_section, False),
@@ -30,6 +31,7 @@ COMMANDS = {
     "get_drum_pads": (devices.handle_get_drum_pads, False),
     "get_device_params": (devices.handle_get_device_params, False),
     "set_device_params": (devices.handle_set_device_params, True),
+    "set_device_routing": (devices.handle_set_device_routing, True),
     "delete_device": (devices.handle_delete_device, True),
     "move_device": (devices.handle_move_device, True),
     "inspect_device": (devices.handle_inspect_device, False),

@@ -1,0 +1,61 @@
+key: synthwave
+name: Synthwave
+slug: synthwave
+category: 四拍舞曲 / 复古
+aliases: [outrun, retrowave]
+bpm_range: [100, 118]
+bpm_sweet_spot: 108
+bpm_note: "4/4 time"
+recommended_keys: ["A Minor", "C Minor", "D Minor", "F Minor", "E Minor"]
+typical_structure:
+  - "`Neon Intro` (Bars 1–9, 8 bars): Driving 16th octave bass (`filter_sweep` opening) + analog pad"
+  - "`Verse 1` (Bars 9–25, 16 bars): Vintage 707/Linn-style 4/4 drums + octave bass + retro arpeggio"
+  - "`Chorus 1` (Bars 25–41, 16 bars): Full drums + analog brass/polysynth chords + soaring lead melody"
+  - "`Bridge` (Bars 41–49, 8 bars): Half-time tom fill + dreamy pad/arp"
+  - "`Chorus 2` (Bars 49–65, 16 bars): Full chorus + upper octave lead harmony"
+  - "`Outro` (Bars 65–73, 8 bars): Fade synth chords down via `filter_sweep(direction='down')`"
+production_tips:
+  - "Drums: `generate_pattern_clip(pattern_type='four_on_floor_drums', params={'style': 'synthwave'}, humanize='tight_electronic')` + send snare to short dense reverb."
+  - "Rolling 16th octave bass: `pattern_type='bassline'` (`pocket='rolling_16th'`, `style='octave_drive'`) or `arpeggio(pattern='octave_bass', rate='1/16')`."
+  - "Analog brass/polysynth chords: `pattern_type='chords'` (`rhythm='sustain'`, `voicing_style='lush'`)."
+progressions:
+  - {name: "Outrun i-VI-III-VII", degrees: [0, 5, 2, 6], weight: 1.5, extensions: "7th"}
+  - {name: "Retro Drive VI-VII-i-v", degrees: [5, 6, 0, 4], weight: 1.3, extensions: "7th"}
+  - {name: "Neon Highway i-VII-VI-VII", degrees: [0, 6, 5, 6], weight: 1.2, extensions: "sus"}
+  - {name: "80s Ballad I-vi-IV-V", degrees: [0, 5, 3, 4], weight: 1.0, extensions: "9th"}
+  - {name: "Nightcall i-iv-VI-V", degrees: [0, 3, 5, 4], weight: 1.1, extensions: "7th"}
+sketch:
+  bpm: 108
+  root: "A"
+  scale: "Minor"
+  drum_pattern: "four_on_floor_drums"
+  drum_params: {style: "synthwave"}
+  chord_rhythm: "sustain"
+  voicing_styles: ["wide", "lush", "drop2"]
+  bass_pockets: ["rolling_16th", "lock_kick", "syncopated"]
+  bass_style: "octave_drive"
+  humanize_drums: "tight_electronic"
+  humanize_keys: "subtle"
+sound_keywords:
+  Drums: ["707", "Linn", "80s", "Synthwave", "Retro", "DrumMachine"]
+  Bass: ["Analog Bass", "Synth Bass", "Moog", "Drift", "Analog"]
+  Chords / Brass / Lead: ["Brass", "Polysynth", "Juno", "Saw Lead", "Retro Pad", "Drift"]
+  80s Character FX: ["Chorus-Ensemble", "Saturator", "Echo", "Reverb", "Auto Filter"]
+headroom_guide: "Drums `-6 dB`, Octave Bass `-7.5 dB`, Brass Chords `-10 dB`, Arp `-11 dB`, Lead `-8.5 dB`"
+mixing_defaults:
+  - "`Drums`: `channel_strip` (`low_cut_hz=35`, `warmth=40`, `punch=55`, `stereo_width=95`)"
+  - "`Bass`: `channel_strip` (`low_cut_hz=32`, `warmth=45`, `punch=35`, `stereo_width=0`)"
+  - "`Chords / Arp`: `channel_strip` (`low_cut_hz=150`, `warmth=35`, `presence=0.5`, `stereo_width=125`) + `sidechain_duck` (`source_track='Drums'`, `duck_amount=35`)"
+  - "`Master`: `master_chain` (`glue=40`, `air=1.0`, `loudness=48`, `ceiling_db=-1.0`)"
+acoustic_targets:
+  lufs_min: -13.0
+  lufs_max: -8.5
+  true_peak_max: -1.0
+  crest_min: 6.0
+  sub_max_pct: 25.0
+  bass_min_pct: 20.0
+  bass_max_pct: 45.0
+  low_mid_max_pct: 30.0
+  high_min_pct: 6.0
+  high_max_pct: 26.0
+  spectral_tilt_target: -3.3

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,7 +17,8 @@ except ImportError:  # pragma: no cover - compatibility with mcp 1.x
 from ableton_agent.audio.capture import AudioCaptureError
 from ableton_agent.browser_index.store import BrowserIndexStore
 from ableton_agent.client import AbletonClient
-from ableton_agent.config import RuntimeConfig, load_config
+from ableton_agent.config import RuntimeConfig, load_config, resolve_shared_data_dir
+from ableton_agent.memory.store import ProjectMemoryStore
 from ableton_agent.protocol import AbletonError
 
 MCPServer = _MCPServer
@@ -35,7 +38,30 @@ class ServiceContext:
     config: RuntimeConfig
     client: AbletonClient
     store: BrowserIndexStore
+    memory: ProjectMemoryStore = field(init=False)
     song_cache: SongCache = field(default_factory=SongCache)
+    project_seed: int = field(default_factory=lambda: random.SystemRandom().randint(1, 2**31 - 1))
+
+    def __post_init__(self) -> None:
+        self.memory = ProjectMemoryStore(self.config.data_dir)
+
+    def update_guard_state(self, *, arrangement_clip_count: int) -> None:
+        """Persist lightweight Arrangement presence flag so PreToolUse guard.py stays zero-network."""
+        payload = {"arrangement_clip_count": max(0, int(arrangement_clip_count))}
+        raw = json.dumps(payload)
+        targets = {self.config.data_dir / "guard_state.json", resolve_shared_data_dir() / "guard_state.json"}
+        for path in targets:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(raw, encoding="utf-8")
+            except OSError:
+                pass
+
+    def derive_seed(self, *, track_ref: int | str, slot_index: int = 0, salt: str = "") -> int:
+        """Derive a reproducible project+slot-scoped seed so distinct projects and slots vary musically."""
+        raw = f"{self.project_seed}:{str(track_ref).strip().lower()}:{int(slot_index)}:{salt}".encode()
+        digest = hashlib.blake2b(raw, digest_size=4).digest()
+        return int.from_bytes(digest, "big") & 0x7FFFFFFF
 
     @classmethod
     def create(
@@ -61,6 +87,10 @@ class ServiceContext:
             self.song_cache.root_note = overview["root_note"]
         if "scale_name" in overview:
             self.song_cache.scale_name = overview["scale_name"]
+        tracks = overview.get("tracks")
+        if isinstance(tracks, list):
+            arr_total = sum(int(t.get("arrangement_clip_count", 0)) for t in tracks if isinstance(t, dict))
+            self.update_guard_state(arrangement_clip_count=arr_total)
 
     def ensure_song_cache(self) -> SongCache:
         """Fetch live song signature/tempo/scale if not yet synced."""

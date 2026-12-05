@@ -711,3 +711,111 @@ def handle_rename_device(ctx, params):
     except Exception:
         renamed = False
     return {"device_index": dev_idx, "renamed": renamed, "actual_name": dev.name}
+
+
+def _routing_display_name(item):
+    if isinstance(item, dict):
+        return str(item.get("display_name", ""))
+    return str(getattr(item, "display_name", item))
+
+
+def _match_routing_option(options, query):
+    q = str(query).strip().lower()
+    if not q:
+        return None
+    for opt in options:
+        if _routing_display_name(opt).strip().lower() == q:
+            return opt
+    for opt in options:
+        if q in _routing_display_name(opt).strip().lower():
+            return opt
+    return None
+
+
+def handle_set_device_routing(ctx, params):
+    """Configure sidechain audio input routing on Live 11.2.10+/12 CompressorDevice instances."""
+    live_song = ctx.get_song()
+    track, kind, track_idx = resolve_track(live_song, params.get("track_ref"))
+    dev, dev_idx = resolve_device(track, params.get("device_ref"))
+
+    if not hasattr(dev, "available_input_routing_types") or not hasattr(dev, "input_routing_type"):
+        raise CommandError(
+            "ERR_LOM_UNSUPPORTED",
+            "Device '%s' (%s) does not expose LOM sidechain routing (requires Live 11.2.10+ CompressorDevice)."
+            % (dev.name, getattr(dev, "class_name", "")),
+        )
+
+    warnings = []
+    sidechain_enabled = False
+    enable_sc = bool(params.get("enable_sidechain", True))
+    if enable_sc:
+        for p in getattr(dev, "parameters", []):
+            p_low = str(getattr(p, "name", "")).strip().lower()
+            if p_low in ("s/c on", "sidechain", "sidechain on", "external", "ext"):
+                if getattr(p, "is_enabled", True):
+                    p.value = float(p.max)
+                    sidechain_enabled = True
+                    break
+
+    source_track = params.get("source_track") or params.get("input_routing_type")
+    if not source_track:
+        raise CommandError("ERR_INVALID_PARAM", "source_track (or input_routing_type) is required.")
+
+    raw_types = getattr(dev, "available_input_routing_types", [])
+    if isinstance(raw_types, dict):
+        avail_types = list(raw_types.get("available_input_routing_types") or [])
+    else:
+        avail_types = list(raw_types or [])
+
+    matched_type = _match_routing_option(avail_types, source_track)
+    if matched_type is None:
+        raise CommandError(
+            "ERR_INVALID_PARAM",
+            "Sidechain input source '%s' not found on device '%s'." % (source_track, dev.name),
+            {"available_input_routing_types": [_routing_display_name(t) for t in avail_types]},
+        )
+
+    try:
+        dev.input_routing_type = matched_type
+    except Exception as exc:
+        raise CommandError(
+            "ERR_LOM_UNSUPPORTED",
+            "Live rejected setting input_routing_type on '%s': %s" % (dev.name, exc),
+        ) from None
+
+    tap_point = params.get("tap_point") or params.get("input_routing_channel") or "Post FX"
+    if hasattr(dev, "available_input_routing_channels") and hasattr(dev, "input_routing_channel"):
+        raw_ch = getattr(dev, "available_input_routing_channels", [])
+        if isinstance(raw_ch, dict):
+            avail_channels = list(raw_ch.get("available_input_routing_channels") or [])
+        else:
+            avail_channels = list(raw_ch or [])
+        matched_ch = _match_routing_option(avail_channels, tap_point)
+        if matched_ch is not None:
+            try:
+                dev.input_routing_channel = matched_ch
+            except Exception as exc:
+                warnings.append("Could not set input_routing_channel '%s': %s" % (tap_point, exc))
+        elif params.get("tap_point") or params.get("input_routing_channel"):
+            warnings.append(
+                "Tap point '%s' not matched; available channels: %s"
+                % (tap_point, ", ".join(_routing_display_name(c) for c in avail_channels))
+            )
+
+    cur_type = _routing_display_name(getattr(dev, "input_routing_type", matched_type))
+    cur_ch = (
+        _routing_display_name(getattr(dev, "input_routing_channel", ""))
+        if hasattr(dev, "input_routing_channel")
+        else ""
+    )
+    return {
+        "track_kind": kind,
+        "track_index": track_idx,
+        "track_name": track.name,
+        "device_index": dev_idx,
+        "device_name": dev.name,
+        "sidechain_enabled": sidechain_enabled,
+        "input_routing_type": cur_type,
+        "input_routing_channel": cur_ch,
+        "warnings": warnings,
+    }
