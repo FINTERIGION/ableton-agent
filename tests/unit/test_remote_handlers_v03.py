@@ -17,6 +17,7 @@ from AbletonAgent.handlers.common import CommandError, DeferredResponse  # noqa:
 from AbletonAgent.handlers.devices import (  # noqa: E402
     handle_delete_device,
     handle_get_device_params,
+    handle_inspect_device,
     handle_load_device,
     handle_move_device,
 )
@@ -571,3 +572,78 @@ def test_rename_track_duplicate_clip_and_edit_clip_notes(monkeypatch):
         {"track_ref": "Supersaw High", "action": "delete_range", "start_beat": 8.0, "end_beat": 16.0},
     )
     assert dr_res["removed_count"] == 2 and dr_res["remaining_note_count"] == 2
+
+
+def test_load_device_compact_preview_and_inspect_device_full_params():
+    params = [
+        _FakeParam(f"Disabled {i}", value=0.0, is_enabled=False) if i % 3 == 0 else _FakeParam(f"Knob {i}", value=0.5, display=f"{i} %")
+        for i in range(30)
+    ]
+    params[1] = _FakeParam("NaN Knob", value=float("nan"), display="0 dB")
+    synth = _FakeDevice("Drift", "Drift", params=params, live_ptr=201)
+    tr = _FakeTrack("Lead", devices=[])
+
+    class _Item:
+        name = "Drift"
+        uri = "uri:inst:drift"
+        is_loadable = True
+
+    class _View:
+        selected_track = tr
+
+        def select_device(self, d):
+            self.selected_device = d
+
+    song = types.SimpleNamespace(
+        tracks=[tr],
+        return_tracks=[],
+        master_track=_FakeTrack("Master"),
+        view=_View(),
+    )
+
+    class _Browser:
+        def load_item(self, _item):
+            tr.devices.append(synth)
+
+    ctx = types.SimpleNamespace(
+        get_song=lambda: song,
+        get_application=lambda: types.SimpleNamespace(browser=_Browser()),
+        browser_uri_cache={"uri:inst:drift": _Item()},
+    )
+
+    ld = handle_load_device(ctx, {"track_ref": "Lead", "uri": "uri:inst:drift"})
+    added = ld["added_devices"][0]
+    assert added["parameter_count"] == 30
+    assert len(added["parameters"]) == 12
+    assert all(set(p.keys()) == {"index", "name", "display"} for p in added["parameters"])
+    assert all(not p["name"].startswith("Disabled") for p in added["parameters"])
+
+    # inspect_device and get_device_params retain full parameter fields and sanitize non-finite floats
+    insp = handle_inspect_device(ctx, {"track_ref": "Lead", "device_ref": 0})
+    assert len(insp["device"]["parameters"]) == 30
+    assert insp["device"]["parameters"][1]["value"] == 0.0
+    assert "normalized_value" in insp["device"]["parameters"][2]
+
+
+def test_dump_json_sanitizes_non_finite_and_invalid_chars():
+    import json
+
+    from ableton_agent.mcp_server.context import dump_json
+
+    raw = dump_json(
+        {
+            "ok": True,
+            "nan_val": float("nan"),
+            "inf_val": float("inf"),
+            "ninf_val": float("-inf"),
+            "clean_str": "电钢\x00Rhodes\x07\ud800\n第二行\tOK",
+            "nested": [{"x": float("nan"), "flag": True, "count": 3}],
+        }
+    )
+    parsed = json.loads(raw)
+    assert parsed["ok"] is True
+    assert parsed["nan_val"] is None
+    assert parsed["inf_val"] is None
+    assert parsed["ninf_val"] is None
+    assert parsed["clean_str"] == "电钢Rhodes\n第二行\tOK"
+    assert parsed["nested"] == [{"x": None, "flag": True, "count": 3}]

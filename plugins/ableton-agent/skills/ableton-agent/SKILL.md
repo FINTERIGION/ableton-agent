@@ -63,7 +63,7 @@ Choose the best path for the user's intent:
 
 ### Step 3 — Sound & Texture Upgrade
 - Use `search_browser()` (supports Chinese & English queries) + `load_device(..., position=...)` to swap placeholders for expressive Live 12 Suite instruments/presets.
-- Shape synths semantically with `sculpt_sound(track_ref, controls={brightness, resonance, attack, release, grit, width, movement, output_db}, mode="absolute"|"relative")` (auto-maps Wavetable, Drift, Operator, Meld, Simpler, Sampler, Analog, Electric + fuzzy Racks).
+- Shape synths semantically with `sculpt_sound(track_ref, controls={brightness, resonance, attack, release, grit, width, movement, output_db}, mode="absolute"|"relative")` (auto-maps Wavetable, Drift, Operator, Meld, Simpler, Sampler, Analog, Electric + fuzzy Racks). When fine-tuning raw parameters, filter with `get_device_params(query=..., only_enabled=True)` and **batch all edits per device into one `set_device_params()` call**.
 - Re-run `get_drum_pads()` whenever a Drum Rack kit changes.
 - Add `ear_candy` accents, `space_send` Return reverb/delay (`apply_semantic_chain("return:0", "space_send", ...)`), and rhythmic `wobble`/`filter_sweep` automation via `write_clip_automation()`.
 

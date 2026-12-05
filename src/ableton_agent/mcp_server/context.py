@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -226,8 +228,48 @@ class ServiceContext:
             raise
 
 
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _sanitize_str(text: str) -> str:
+    if _CONTROL_CHAR_RE.search(text):
+        text = _CONTROL_CHAR_RE.sub("", text)
+    if _SURROGATE_RE.search(text):
+        text = _SURROGATE_RE.sub("", text)
+    return text
+
+
+def sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite floats with None and strip invalid control/surrogate chars."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return _sanitize_str(value)
+    if isinstance(value, dict):
+        return {
+            (_sanitize_str(k) if isinstance(k, str) else k): sanitize_json_value(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [sanitize_json_value(v) for v in value]
+    if hasattr(value, "item") and callable(value.item):
+        try:
+            return sanitize_json_value(value.item())
+        except Exception:
+            pass
+    return value
+
+
 def dump_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(
+        sanitize_json_value(payload),
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
 
 
 def run_tool(fn: Callable[[], dict[str, Any]]) -> str:

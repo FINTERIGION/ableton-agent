@@ -1,5 +1,7 @@
 """Device loading, Drum Rack pad inspection, and batch parameter handlers."""
 
+import math
+
 from .browser import find_browser_item_by_uri
 from .common import (
     CommandError,
@@ -8,6 +10,13 @@ from .common import (
     resolve_track,
     safe_str_for_value,
 )
+
+
+def _safe_round(val, ndigits=5):
+    fval = float(val)
+    if not math.isfinite(fval):
+        return 0.0
+    return round(fval, ndigits)
 
 
 def _serialize_param(p, p_idx):
@@ -21,10 +30,10 @@ def _serialize_param(p, p_idx):
     item = {
         "index": p_idx,
         "name": p.name,
-        "value": round(p_val, 5),
-        "min": round(p_min, 5),
-        "max": round(p_max, 5),
-        "normalized_value": round(max(0.0, min(1.0, norm_val)), 5),
+        "value": _safe_round(p_val, 5),
+        "min": _safe_round(p_min, 5),
+        "max": _safe_round(p_max, 5),
+        "normalized_value": _safe_round(max(0.0, min(1.0, norm_val)), 5) if math.isfinite(norm_val) else 0.0,
         "is_quantized": is_quant,
         "is_enabled": is_enabled,
         "is_automatable": bool(getattr(p, "is_automatable", is_enabled)),
@@ -41,6 +50,15 @@ def _serialize_param(p, p_idx):
             except Exception:
                 pass
     return item
+
+
+def _serialize_param_preview(p, p_idx):
+    """Compact parameter preview for load_device (full precision stays in get_device_params)."""
+    return {
+        "index": p_idx,
+        "name": p.name,
+        "display": safe_str_for_value(p, p.value),
+    }
 
 
 def _collect_device_hints(dev):
@@ -178,8 +196,16 @@ def _move_device_to_index(live_song, dev, source_track, target_track, desired_id
 
 def _serialize_device_summary(dev, idx, include_all_params=False):
     params = list(dev.parameters)
-    limit = len(params) if include_all_params else 24
-    serialized_params = [_serialize_param(p, p_idx) for p_idx, p in enumerate(params[:limit])]
+    if include_all_params:
+        serialized_params = [_serialize_param(p, p_idx) for p_idx, p in enumerate(params)]
+    else:
+        serialized_params = []
+        for p_idx, p in enumerate(params):
+            if not bool(getattr(p, "is_enabled", True)):
+                continue
+            serialized_params.append(_serialize_param_preview(p, p_idx))
+            if len(serialized_params) >= 12:
+                break
     return {
         "index": idx,
         "name": dev.name,
@@ -683,7 +709,7 @@ def handle_set_device_params(ctx, params):
             {
                 "index": p_idx,
                 "name": p.name,
-                "value": round(float(p.value), 5),
+                "value": _safe_round(p.value, 5),
                 "display": safe_str_for_value(p, p.value),
             }
         )

@@ -97,12 +97,12 @@ def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         device_ref: int | str,
         query: str | None = None,
         offset: int = 0,
-        limit: int = 64,
+        limit: int = 32,
         only_enabled: bool = False,
     ) -> str:
-        """Inspect ALL parameters of a device (beyond get_track_detail's 16-param preview), with keyword filtering and pagination.
-        Supports multi-token case-insensitive query (e.g. 'flt freq', 'osc 1', 'attack') and returns each parameter's
-        exact index, raw value/min/max, normalized_value (0..1), physical display string, is_enabled, automation_state,
+        """Inspect parameters of a device (beyond compact load_device/get_track_detail previews), with keyword filtering and pagination.
+        Prefer passing a targeted `query` (e.g. 'flt freq', 'osc 1', 'attack') and `only_enabled=True` to keep responses compact.
+        Returns exact index, raw value/min/max, normalized_value (0..1), physical display string, is_enabled, automation_state,
         and discrete value_items for quantized parameters.
         """
 
@@ -188,7 +188,8 @@ def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         params: dict[str, float | str],
         normalized: bool = False,
     ) -> str:
-        """Batch-update device parameters by parameter name or index.
+        """Batch-update multiple parameters of a device in ONE call by parameter name or index.
+        Always combine all parameter edits for the same device into a single `params` dict instead of consecutive calls.
         Values may be raw floats, 0..1 floats (when normalized=True), OR human physical display strings
         such as '-1.2 dB', '160 Hz', '35 %', 'True Peak', or 'On' (resolved via Live's native str_for_value).
         """
