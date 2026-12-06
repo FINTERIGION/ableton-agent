@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ableton_agent.mcp_server.context import MCPServer, ServiceContext, run_tool
-from ableton_agent.music.scales import canonical_scale_name
+from ableton_agent.music.scales import to_live12_scale_settings
 from ableton_agent.music.units import parse_root_note
 
 
@@ -24,6 +24,7 @@ def register_track_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
 
         def _op():
             payload = {}
+            notes: list[str] = []
             if bpm is not None:
                 payload["bpm"] = bpm
             if signature_numerator is not None:
@@ -33,7 +34,13 @@ def register_track_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             if root_note is not None:
                 payload["root_note"] = parse_root_note(root_note)
             if scale_name is not None:
-                payload["scale_name"] = canonical_scale_name(scale_name)
+                live_scale, forced_mode, scale_note = to_live12_scale_settings(scale_name)
+                if live_scale is not None:
+                    payload["scale_name"] = live_scale
+                if forced_mode is not None and scale_mode is None:
+                    payload["scale_mode"] = forced_mode
+                if scale_note:
+                    notes.append(scale_note)
             if scale_mode is not None:
                 payload["scale_mode"] = scale_mode
             if groove_amount is not None:
@@ -51,6 +58,8 @@ def register_track_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 ctx.song_cache.root_note = int(upd["root_note"])
             if "scale_name" in upd:
                 ctx.song_cache.scale_name = str(upd["scale_name"])
+            if notes:
+                res["notes"] = notes
             return res
 
         return run_tool(_op)

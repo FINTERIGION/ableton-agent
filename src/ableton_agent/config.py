@@ -14,6 +14,7 @@ class RuntimeConfig:
     default_timeout_sec: float
     data_dir: Path
     index_path: Path | None = None
+    auth_token: str | None = None
 
     @property
     def browser_index_path(self) -> Path:
@@ -58,16 +59,48 @@ def resolve_browser_index_path() -> Path:
     return resolve_shared_data_dir() / "browser_index.db"
 
 
+def is_unc_path(raw_path: str) -> bool:
+    """Detect Windows/POSIX UNC network paths (\\\\host\\share or //host/share) before touching disk."""
+    text = str(raw_path).strip()
+    return text.startswith("\\\\") or text.startswith("//")
+
+
+def validate_local_audio_path(
+    raw_path: str,
+    *,
+    allowed_extensions: frozenset[str],
+    label: str = "Audio file",
+) -> Path:
+    """Validate that a user-supplied local audio path is non-UNC, exists, and has an allowed extension."""
+    text = str(raw_path or "").strip()
+    if not text:
+        raise ValueError(f"{label} path is required.")
+    if is_unc_path(text):
+        raise ValueError(f"{label} cannot use a network/UNC path: {text!r}")
+    resolved = Path(text).expanduser().resolve()
+    if resolved.suffix.lower() not in allowed_extensions:
+        exts = ", ".join(sorted(allowed_extensions))
+        raise ValueError(
+            f"{label} '{resolved.name}' has unsupported extension '{resolved.suffix or '(none)'}'. "
+            f"Allowed: {exts}"
+        )
+    if not resolved.is_file():
+        raise ValueError(f"{label} not found: {resolved}")
+    return resolved
+
+
 def load_config() -> RuntimeConfig:
     host = os.environ.get("ABLETON_HOST", "127.0.0.1")
     port = int(os.environ.get("ABLETON_PORT", "9877"))
     timeout = float(os.environ.get("ABLETON_TIMEOUT_SEC", "15.0"))
+    token = (os.environ.get("ABLETON_AGENT_TOKEN") or "").strip() or None
     return RuntimeConfig(
         host=host,
         port=port,
         default_timeout_sec=timeout,
         data_dir=resolve_data_dir(),
         index_path=resolve_browser_index_path(),
+        auth_token=token,
     )
 
 

@@ -1,5 +1,7 @@
 """MIDI clip writing/reading (Live 12 extended API), audio clip import, and clip properties."""
 
+import math
+
 from .common import CommandError, resolve_track
 
 
@@ -135,7 +137,13 @@ def handle_write_midi_clip(ctx, params):
         raise CommandError("ERR_INVALID_PARAM", "clip_target.view must be 'session' or 'arrangement'.")
 
     notes_payload = params.get("notes") or []
+    out_of_bounds_count = 0
     if notes_payload:
+        for n in notes_payload:
+            if not isinstance(n, dict) or "pitch" not in n or "start_time" not in n or "duration" not in n:
+                raise CommandError("ERR_INVALID_PARAM", "Each note requires 'pitch', 'start_time', and 'duration'.")
+            if float(n["start_time"]) >= length_beats - 1e-6:
+                out_of_bounds_count += 1
         specs = _build_note_specs(notes_payload)
         clip.add_new_notes(specs)
 
@@ -144,7 +152,7 @@ def handle_write_midi_clip(ctx, params):
     if params.get("color_index") is not None and hasattr(clip, "color_index"):
         clip.color_index = int(params["color_index"])
 
-    return {
+    res = {
         "track_index": track_idx,
         "track_name": track.name,
         "clip_name": clip.name,
@@ -153,6 +161,12 @@ def handle_write_midi_clip(ctx, params):
         "notes_written": len(notes_payload),
         "mode": mode,
     }
+    if out_of_bounds_count > 0:
+        res["warnings"] = [
+            "%d note(s) start at or past clip length (%.2f beats) and will not play inside the loop."
+            % (out_of_bounds_count, length_beats)
+        ]
+    return res
 
 
 def handle_read_clip_notes(ctx, params):
@@ -246,6 +260,62 @@ def handle_edit_clip_properties(ctx, params):
         raise CommandError("ERR_INVALID_PARAM", "Clips only exist on regular tracks.")
     clip = resolve_clip(live_song, track, params.get("clip_target") or {"view": "session", "slot_index": 0})
 
+    # Phase 1: Validate all clip property edits before mutating Live clip state
+    is_audio = bool(getattr(clip, "is_audio_clip", False))
+    warp_mode_val = None
+    if is_audio and params.get("warp_mode") is not None:
+        warp_map = {
+            "beats": 0,
+            "tones": 1,
+            "texture": 2,
+            "repitch": 3,
+            "complex": 4,
+            "complex_pro": 6,
+        }
+        raw_wm = params["warp_mode"]
+        raw_low = str(raw_wm).strip().lower()
+        if raw_low in warp_map:
+            warp_mode_val = warp_map[raw_low]
+        else:
+            try:
+                warp_mode_val = int(raw_wm)
+            except (TypeError, ValueError):
+                raise CommandError(
+                    "ERR_INVALID_PARAM",
+                    "Invalid warp_mode '%s'. Choose from beats, tones, texture, repitch, complex, complex_pro."
+                    % raw_wm,
+                ) from None
+        if warp_mode_val not in (0, 1, 2, 3, 4, 6):
+            raise CommandError("ERR_INVALID_PARAM", "Unsupported numeric warp_mode %d." % warp_mode_val)
+
+    new_start = float(params["loop_start_beat"]) if params.get("loop_start_beat") is not None else None
+    new_end = float(params["loop_end_beat"]) if params.get("loop_end_beat") is not None else None
+    if new_start is not None and (not math.isfinite(new_start) or new_start < 0.0):
+        raise CommandError("ERR_INVALID_PARAM", "loop_start_beat must be a finite number >= 0.")
+    if new_end is not None and (not math.isfinite(new_end) or new_end <= 0.0):
+        raise CommandError("ERR_INVALID_PARAM", "loop_end_beat must be a finite number > 0.")
+    if new_start is not None and new_end is not None:
+        if new_start >= new_end:
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "loop_start_beat (%.4f) must be < loop_end_beat (%.4f)." % (new_start, new_end),
+            )
+    elif new_start is not None:
+        cur_end = float(getattr(clip, "loop_end", new_start + 1.0))
+        if new_start >= cur_end:
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "loop_start_beat (%.4f) must be < current loop_end (%.4f)." % (new_start, cur_end),
+            )
+    elif new_end is not None:
+        cur_start = float(getattr(clip, "loop_start", 0.0))
+        if new_end <= cur_start:
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "loop_end_beat (%.4f) must be > current loop_start (%.4f)." % (new_end, cur_start),
+            )
+
+    # Phase 2: Commit validated mutations in LOM-safe order
     updated = {}
     if params.get("name") is not None:
         clip.name = str(params["name"])
@@ -255,21 +325,12 @@ def handle_edit_clip_properties(ctx, params):
         updated["color_index"] = int(clip.color_index)
 
     # Apply audio warping BEFORE loop properties (Live forbids looping=True on unwarped audio clips)
-    if getattr(clip, "is_audio_clip", False):
+    if is_audio:
         if params.get("warping") is not None:
             clip.warping = bool(params["warping"])
             updated["warping"] = bool(clip.warping)
-        if params.get("warp_mode") is not None:
-            warp_map = {
-                "beats": 0,
-                "tones": 1,
-                "texture": 2,
-                "repitch": 3,
-                "complex": 4,
-                "complex_pro": 6,
-            }
-            raw_wm = params["warp_mode"]
-            clip.warp_mode = warp_map[str(raw_wm).lower()] if str(raw_wm).lower() in warp_map else int(raw_wm)
+        if warp_mode_val is not None:
+            clip.warp_mode = warp_mode_val
             updated["warp_mode"] = int(clip.warp_mode)
         if params.get("gain") is not None:
             clip.gain = max(0.0, min(1.0, float(params["gain"])))
@@ -285,14 +346,7 @@ def handle_edit_clip_properties(ctx, params):
         clip.looping = bool(params["looping"])
         updated["looping"] = bool(clip.looping)
 
-    new_start = float(params["loop_start_beat"]) if params.get("loop_start_beat") is not None else None
-    new_end = float(params["loop_end_beat"]) if params.get("loop_end_beat") is not None else None
     if new_start is not None and new_end is not None:
-        if new_start >= new_end:
-            raise CommandError(
-                "ERR_INVALID_PARAM",
-                "loop_start_beat (%.4f) must be < loop_end_beat (%.4f)." % (new_start, new_end),
-            )
         cur_end = float(getattr(clip, "loop_end", new_end))
         # Set loop_end first whenever shifting loop_start past the current loop_end
         if new_start >= cur_end:
@@ -304,21 +358,9 @@ def handle_edit_clip_properties(ctx, params):
         updated["loop_start_beat"] = round(float(clip.loop_start), 4)
         updated["loop_end_beat"] = round(float(clip.loop_end), 4)
     elif new_start is not None:
-        cur_end = float(getattr(clip, "loop_end", new_start + 1.0))
-        if new_start >= cur_end:
-            raise CommandError(
-                "ERR_INVALID_PARAM",
-                "loop_start_beat (%.4f) must be < current loop_end (%.4f)." % (new_start, cur_end),
-            )
         clip.loop_start = new_start
         updated["loop_start_beat"] = round(float(clip.loop_start), 4)
     elif new_end is not None:
-        cur_start = float(getattr(clip, "loop_start", 0.0))
-        if new_end <= cur_start:
-            raise CommandError(
-                "ERR_INVALID_PARAM",
-                "loop_end_beat (%.4f) must be > current loop_start (%.4f)." % (new_end, cur_start),
-            )
         clip.loop_end = new_end
         updated["loop_end_beat"] = round(float(clip.loop_end), 4)
 

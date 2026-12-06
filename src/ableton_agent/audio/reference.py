@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -36,12 +38,18 @@ def _load_or_analyze_reference(
         try:
             cache_data = json.loads(cache_file.read_text(encoding="utf-8"))
             if isinstance(cache_data, dict) and cache_key in cache_data:
-                return dict(cache_data[cache_key])
+                cached_entry = dict(cache_data[cache_key])
+                if float(cached_entry.get("rms_dbfs", -100.0)) >= -60.0:
+                    return cached_entry
         except Exception:
             pass
 
     sr, audio = _load_wav_float64(resolved)
     ref_report = analyze_audio_array(audio, sr, genre=genre)
+    if ref_report["silence_detected"]:
+        raise ValueError(
+            f"Reference WAV file '{resolved.name}' is silent (< -60 dBFS); cannot compare tonal balance."
+        )
     compact_ref = {
         "path": str(resolved),
         "sample_rate": sr,
@@ -75,7 +83,19 @@ def _load_or_analyze_reference(
                 oldest = next(iter(existing))
                 existing.pop(oldest, None)
             existing[cache_key] = compact_ref
-            cache_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(cache_file.parent), prefix=".ref_cache.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(existing, indent=2))
+                os.replace(tmp_name, cache_file)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         except Exception:
             pass
 

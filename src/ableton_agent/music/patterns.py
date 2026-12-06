@@ -41,7 +41,19 @@ GM_DRUM_DEFAULTS: dict[str, int] = {
     "perc": 43,
     "open_hat": 46,
     "crash": 49,
+    "ride": 51,
 }
+
+_PAD_RE_OPEN = re.compile(r"(?:open|(?:^|[^a-z])ohh(?:$|[^a-z]))")
+_PAD_RE_HAT_TAG = re.compile(r"(?:hi-?hats?|(?:closed|open|pedal)hats?|(?:^|[^a-z])(?:hats?|hh|ohh|chh)(?:$|[^a-z]))")
+_PAD_RE_CLOSED_HAT = re.compile(r"(?:closed|hi-?hats?|(?:^|[^a-z])(?:hats?|chh|hh)(?:$|[^a-z]))")
+_PAD_RE_KICK = re.compile(r"(?:kick|bass\s*drum|(?:^|[^a-z])bd(?:$|[^a-z]))")
+_PAD_RE_SNARE = re.compile(r"(?:snare|(?:^|[^a-z])sd(?:$|[^a-z]))")
+_PAD_RE_CLAP = re.compile(r"(?:clap|(?:^|[^a-z])cp(?:$|[^a-z]))")
+_PAD_RE_RIM = re.compile(r"(?:(?:^|[^a-z])rim(?:$|[^a-z])|rimshot|sidestick|side\s*stick|cross\s*stick|(?:^|[^a-z])stick(?:$|[^a-z]))")
+_PAD_RE_RIDE = re.compile(r"(?:^|[^a-z])ride(?:$|[^a-z]|cym|bell)")
+_PAD_RE_CRASH = re.compile(r"(?:crash|cym|splash|china)")
+_PAD_RE_PERC = re.compile(r"(?:perc|shaker|(?:^|[^a-z])toms?(?:$|[^a-z])|conga|bongo|clave|marimba|cowbell)")
 
 _NOTE_NAME_TO_PC: dict[str, int] = {
     "C": 0,
@@ -320,9 +332,9 @@ def infer_drum_map_from_pads(
 ) -> tuple[dict[str, int], str]:
     """Classify Drum Rack pads by role with explicit overrides and safe GM fallback.
 
-    When real Drum Rack `pads` are supplied, optional roles ('crash', 'perc') are NOT blindly
-    filled with GM defaults (e.g. pad 49 / 43), preventing accidental triggering of unrelated
-    FX pads like 'Digi Doo' on kits without cymbals/percussion.
+    When real Drum Rack `pads` are supplied, optional roles ('crash', 'ride', 'perc') are NOT
+    blindly filled with GM defaults (e.g. pad 49 / 51 / 43), preventing accidental triggering of
+    unrelated FX pads like 'Digi Doo' on kits without cymbals/percussion.
     """
     mapped: dict[str, int] = {}
     if pads:
@@ -331,29 +343,29 @@ def infer_drum_map_from_pads(
                 continue
             note = int(pad["note"])
             name = str(pad.get("name", "")).lower()
-            if any(tok in name for tok in ("open", "ohh")) and any(
-                tok in name for tok in ("hat", "hh", "ohh")
-            ):
+            if _PAD_RE_OPEN.search(name) and _PAD_RE_HAT_TAG.search(name):
                 mapped.setdefault("open_hat", note)
-            elif any(tok in name for tok in ("closed", "chh", "hihat", "hi-hat", "hat")):
+            elif _PAD_RE_CLOSED_HAT.search(name):
                 mapped.setdefault("closed_hat", note)
-            elif any(tok in name for tok in ("kick", "bd", "bass drum")) or (
+            elif _PAD_RE_KICK.search(name) or (
                 "808" in name
                 and not any(
                     x in name
-                    for x in ("hat", "snare", "clap", "rim", "tom", "perc", "cow", "cym", "crash", "fx")
+                    for x in ("hat", "snare", "clap", "rim", "tom", "perc", "cow", "cym", "crash", "ride", "fx")
                 )
             ):
                 mapped.setdefault("kick", note)
-            elif any(tok in name for tok in ("snare", "sd")):
+            elif _PAD_RE_SNARE.search(name):
                 mapped.setdefault("snare", note)
-            elif any(tok in name for tok in ("clap", "cp")):
+            elif _PAD_RE_CLAP.search(name):
                 mapped.setdefault("clap", note)
-            elif any(tok in name for tok in ("rim", "sidestick", "stick", "cross")):
+            elif _PAD_RE_RIM.search(name):
                 mapped.setdefault("rim", note)
-            elif any(tok in name for tok in ("crash", "cym", "ride", "splash", "china")):
+            elif _PAD_RE_RIDE.search(name):
+                mapped.setdefault("ride", note)
+            elif _PAD_RE_CRASH.search(name):
                 mapped.setdefault("crash", note)
-            elif any(tok in name for tok in ("perc", "shaker", "tom", "conga", "bongo", "clave")):
+            elif _PAD_RE_PERC.search(name):
                 mapped.setdefault("perc", note)
 
         # Keep essential core roles functional using populated kit pads
@@ -371,11 +383,11 @@ def infer_drum_map_from_pads(
 
     if pads:
         # Only fall back to GM for essential groove roles; never trigger random populated pads
-        # for absent optional roles ('crash', 'perc').
+        # for absent optional roles ('crash', 'ride', 'perc').
         drum_map = {
             role: pitch
             for role, pitch in GM_DRUM_DEFAULTS.items()
-            if role not in ("crash", "perc")
+            if role not in ("crash", "ride", "perc")
         }
         drum_map.update(mapped)
     else:
@@ -438,18 +450,35 @@ def _resolve_chord_timeline(
         if isinstance(item, str):
             parsed_entries.append((parse_chord_symbol(item), None))
         elif isinstance(item, dict):
-            bars_val = float(item["bars"]) if "bars" in item and item["bars"] is not None else None
+            if "bars" in item and item["bars"] is not None:
+                bars_val = float(item["bars"])
+                if not math.isfinite(bars_val) or bars_val <= 0.0:
+                    raise ValueError(f"Chord 'bars' must be a finite positive number, got {item['bars']!r}")
+            else:
+                bars_val = None
             if "pitches" in item:
                 plist = [parse_pitch(p) for p in item["pitches"]]
+                sorted_plist = sorted(plist)
+                if "root_pc" in item and item["root_pc"] is not None:
+                    root_pc_val = parse_root_note(item["root_pc"])
+                else:
+                    root_pc_val = plist[0] % 12 if plist else 0
+                if "bass_pitch" in item and item["bass_pitch"] is not None:
+                    bass_pitch_val = parse_pitch(item["bass_pitch"])
+                else:
+                    bass_pitch_val = sorted_plist[0] if sorted_plist else 48
                 ch = {
                     "symbol": str(item.get("name", "custom")),
-                    "root_pc": plist[0] % 12 if plist else 0,
-                    "bass_pitch": min(plist) if plist else 48,
+                    "root_pc": root_pc_val,
+                    "bass_pitch": bass_pitch_val,
                     "intervals": tuple(),
-                    "pitches": sorted(plist),
+                    "pitches": sorted_plist,
+                    "is_borrowed": bool(item.get("is_borrowed", False)),
                 }
             else:
                 ch = parse_chord_symbol(str(item["chord"]))
+                if "is_borrowed" in item:
+                    ch["is_borrowed"] = bool(item["is_borrowed"])
             parsed_entries.append((ch, bars_val))
         else:
             raise ValueError("Each chord entry must be a chord symbol string or dict.")
@@ -467,7 +496,7 @@ def _resolve_chord_timeline(
     idx = 0
     while cursor < total_beats - 1e-4:
         ch, bars_val = parsed_entries[idx % len(parsed_entries)]
-        span = (bars_val * bpb) if bars_val is not None else default_beats
+        span = max(0.0625, (bars_val * bpb) if bars_val is not None else default_beats)
         end_b = min(total_beats, cursor + span)
         timeline.append({"start_beat": cursor, "end_beat": end_b, "chord": ch})
         cursor = end_b
@@ -744,10 +773,13 @@ def _gen_trap_hats(
 
     hat_pitch = parse_pitch(params.get("hat_pitch", drum_map["closed_hat"]))
     base_step = _RATE_TO_BEATS.get(base_rate, 0.5)
+    raw_rolls = params.get("roll_subdivisions", ("1/16", "1/16T", "1/32"))
     roll_choices = [
         _RATE_TO_BEATS.get(str(r), 0.25)
-        for r in params.get("roll_subdivisions", ("1/16", "1/16T", "1/32"))
+        for r in (raw_rolls or ())
     ]
+    if not roll_choices:
+        roll_choices = [0.25]
     notes: list[dict[str, Any]] = []
     n_bars = max(1, int(math.ceil(total_beats / bpb)))
 
@@ -948,21 +980,29 @@ def _gen_supersaw_chords(
         if rhythm in ("sustain", "chillstep_pad", "lofi_pad"):
             hits.append((s_b, max(0.25, span - 0.05), base_vel - (8.0 if rhythm != "sustain" else 0.0)))
         elif rhythm == "lofi_keys":
-            # Warm jazzy re-articulation on beat 1 and anticipated beat 3.5
-            hits.append((s_b, min(2.4, max(0.5, span - 0.05)), base_vel - 6.0))
-            if span >= 3.5:
-                hits.append((s_b + 2.5, max(0.4, span - 2.55), base_vel - 14.0))
+            # Warm jazzy re-articulation on beat 1 and anticipated beat 3.5, repeating per bar on multi-bar chords
+            cursor_b = 0.0
+            while cursor_b < span - 0.1:
+                bar_span = min(bpb, span - cursor_b)
+                hits.append((s_b + cursor_b, min(2.4, max(0.5, bar_span - 0.05)), base_vel - 6.0))
+                if bar_span >= 3.5:
+                    hits.append((s_b + cursor_b + 2.5, max(0.4, bar_span - 2.55), base_vel - 14.0))
+                cursor_b += bpb
         elif rhythm == "melodic_dubstep_swell":
             half = span * 0.5
             hits.append((s_b, max(0.25, half - 0.1), base_vel))
             if span >= 2.0:
                 hits.append((s_b + half, max(0.25, span - half - 0.1), base_vel * 0.92))
         elif rhythm == "house_stabs":
-            # Classic offbeat/syncopated house stab pattern
+            # Classic offbeat/syncopated house stab pattern, repeating per bar on multi-bar chords
             rel_hits = [(0.0, 0.5, 1.0), (0.75, 0.5, 0.9), (1.5, 0.5, 0.95), (2.75, 0.5, 0.88), (3.5, 0.45, 0.92)]
-            for r_off, r_dur, v_mul in rel_hits:
-                if r_off < span - 0.1:
-                    hits.append((s_b + r_off, min(r_dur, span - r_off), base_vel * v_mul))
+            cursor_b = 0.0
+            while cursor_b < span - 0.1:
+                for r_off, r_dur, v_mul in rel_hits:
+                    t_hit = cursor_b + r_off
+                    if t_hit < span - 0.1:
+                        hits.append((s_b + t_hit, min(r_dur, span - t_hit), base_vel * v_mul))
+                cursor_b += bpb
         else:  # future_bass_stabs
             pattern_offsets = [(0.0, 0.75, 1.0), (0.75, 0.5, 0.88), (1.5, 0.75, 0.96), (2.5, 0.75, 0.92), (3.25, 0.6, 0.9)]
             cursor_b = 0.0
@@ -1300,7 +1340,7 @@ def _gen_dnb_break_drums(
     snare = drum_map["snare"]
     chh = drum_map["closed_hat"]
     ohh = drum_map["open_hat"]
-    crash = drum_map.get("crash")
+    ride = drum_map.get("ride")
 
     notes: list[dict[str, Any]] = []
     n_bars = max(1, int(math.ceil(total_beats / bpb)))
@@ -1337,8 +1377,8 @@ def _gen_dnb_break_drums(
             )
             if nh:
                 notes.append(nh)
-            if include_ride and crash is not None and step_i % 2 == 0:
-                nr = _make_note(crash, bar_start + cursor, 0.25, 62.0 if step_i % 4 == 0 else 48.0, total_beats=total_beats)
+            if include_ride and ride is not None and step_i % 2 == 0:
+                nr = _make_note(ride, bar_start + cursor, 0.25, 62.0 if step_i % 4 == 0 else 48.0, total_beats=total_beats)
                 if nr:
                     notes.append(nr)
             cursor += 0.25
@@ -1551,7 +1591,7 @@ def generate_pattern(
                 role: f"{pitch} ({pad_names.get(pitch, 'unpopulated')})"
                 for role, pitch in drum_map.items()
             }
-            skipped = [r for r in ("crash", "perc") if r not in drum_map]
+            skipped = [r for r in ("crash", "ride", "perc") if r not in drum_map]
             if skipped:
                 meta["skipped_missing_roles"] = skipped
         if "seed_used" not in meta:

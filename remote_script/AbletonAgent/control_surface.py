@@ -1,5 +1,7 @@
 """Ableton Live 12 ControlSurface with 100% main-thread time-sliced command execution."""
 
+import collections
+import math
 import os
 import queue
 import threading
@@ -47,7 +49,7 @@ class AbletonAgentControlSurface(_BaseControlSurface):
         self._disconnected = False
 
         # Runtime caches owned strictly by the Live main thread
-        self.browser_uri_cache = {}
+        self.browser_uri_cache = collections.OrderedDict()
         self.browser_scan_sessions = {}
         self.volume_mapper = VolumeMapper()
         self._listeners_attached = False
@@ -57,10 +59,12 @@ class AbletonAgentControlSurface(_BaseControlSurface):
             port = int(raw_port)
         except ValueError:
             port = DEFAULT_PORT
+        auth_token = (os.environ.get("ABLETON_AGENT_TOKEN") or "").strip() or None
         self._server = FramedTcpServer(
             dispatch_fn=self._enqueue_and_wait,
             log_fn=self.log_info,
             port=port,
+            auth_token=auth_token,
         )
         self._attach_state_listeners()
         try:
@@ -176,9 +180,12 @@ class AbletonAgentControlSurface(_BaseControlSurface):
             }
 
         try:
-            timeout_sec = float(request.get("timeout_sec") or 15.0)
-            if not (0.5 <= timeout_sec <= 300.0):
-                timeout_sec = max(0.5, min(300.0, timeout_sec))
+            raw_timeout = request.get("timeout_sec")
+            timeout_sec = 15.0 if raw_timeout is None else float(raw_timeout)
+            if not math.isfinite(timeout_sec) or timeout_sec <= 0.0:
+                timeout_sec = 15.0
+            else:
+                timeout_sec = max(0.1, min(300.0, timeout_sec))
         except (TypeError, ValueError):
             timeout_sec = 15.0
         priority = request.get("priority", "interactive")
@@ -335,6 +342,26 @@ class AbletonAgentControlSurface(_BaseControlSurface):
     def disconnect(self):
         self._disconnected = True
         self._detach_state_listeners()
+        # Immediately wake any client threads blocked on pending tasks
+        while True:
+            task = self._pop_next_task()
+            if task is None:
+                break
+            try:
+                task.reply_queue.put_nowait(
+                    {
+                        "id": task.request.get("id"),
+                        "ok": False,
+                        "state_revision": self.state_revision,
+                        "error": {
+                            "code": "ERR_CONNECTION",
+                            "message": "AbletonAgent Control Surface is shutting down.",
+                            "details": {},
+                        },
+                    }
+                )
+            except queue.Full:
+                pass
         try:
             self._server.stop()
         except Exception:

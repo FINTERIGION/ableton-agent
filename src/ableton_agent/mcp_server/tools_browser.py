@@ -235,25 +235,50 @@ def register_browser_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             matched_dev = None
             if device_ref is None:
                 matched_dev = devs[0]
-                target_dev = int(matched_dev["index"])
-            elif isinstance(device_ref, int) or str(device_ref).isdigit():
+            elif isinstance(device_ref, int) or str(device_ref).strip().isdigit():
                 idx_val = int(device_ref)
                 matched_dev = next((d for d in devs if int(d["index"]) == idx_val), None)
             else:
                 q_low = str(device_ref).strip().lower()
+                # Match Remote Script resolve_device precedence: exact name -> class_name -> substring
                 matched_dev = next(
-                    (d for d in devs if q_low in str(d.get("name", "")).lower()),
+                    (d for d in devs if str(d.get("name", "")).strip().lower() == q_low),
                     None,
                 )
+                if matched_dev is None:
+                    matched_dev = next(
+                        (
+                            d
+                            for d in devs
+                            if str(d.get("class_name", "")).strip().lower() == q_low
+                            or q_low in str(d.get("name", "")).lower()
+                        ),
+                        None,
+                    )
             if matched_dev is None:
                 raise ValueError(f"Device {device_ref!r} not found on track {track_ref!r}.")
+            target_dev = int(matched_dev["index"])
 
-            p_res = ctx.client.send_command(
-                "get_device_params",
-                {"track_ref": track_ref, "device_ref": target_dev, "limit": 128, "only_enabled": True},
-                timeout_sec=10.0,
-            )
-            dev_params = list(p_res.get("parameters") or [])
+            # Paginate full enabled parameter list so deep synths (Operator 195, Analog 172, Meld 129) never truncate
+            dev_params: list[dict[str, Any]] = []
+            offset = 0
+            for _ in range(4):
+                p_res = ctx.client.send_command(
+                    "get_device_params",
+                    {
+                        "track_ref": track_ref,
+                        "device_ref": target_dev,
+                        "offset": offset,
+                        "limit": 256,
+                        "only_enabled": True,
+                    },
+                    timeout_sec=10.0,
+                )
+                batch = list(p_res.get("parameters") or [])
+                dev_params.extend(batch)
+                if not p_res.get("has_more", False) or not batch:
+                    break
+                offset += len(batch)
             cls_name = str(matched_dev.get("class_name", ""))
 
             plan = build_sound_sculpt_plan(

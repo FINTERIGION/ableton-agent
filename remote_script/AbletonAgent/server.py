@@ -1,5 +1,6 @@
 """Localhost-only framed TCP server running in daemon threads inside Ableton Live."""
 
+import hmac
 import os
 import socket
 import threading
@@ -9,16 +10,27 @@ from .framing import FramingError, recv_frame, send_frame
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 9877
+MAX_CONCURRENT_CLIENTS = 8
 
 
 class FramedTcpServer:
     """Listens on 127.0.0.1 and delegates every command to the main-thread dispatcher."""
 
-    def __init__(self, dispatch_fn, log_fn, host=DEFAULT_HOST, port=DEFAULT_PORT):
+    def __init__(
+        self,
+        dispatch_fn,
+        log_fn,
+        host=DEFAULT_HOST,
+        port=DEFAULT_PORT,
+        auth_token=None,
+        max_clients=MAX_CONCURRENT_CLIENTS,
+    ):
         self._dispatch_fn = dispatch_fn
         self._log = log_fn
         self._host = host
         self._port = port
+        self._auth_token = (str(auth_token).strip() if auth_token else "") or None
+        self._max_clients = max(1, int(max_clients))
         self._stop_event = threading.Event()
         self._server_sock = None
         self._accept_thread = None
@@ -96,7 +108,32 @@ class FramedTcpServer:
             except OSError:
                 pass
             with self._clients_lock:
-                self._client_socks.add(client_sock)
+                if len(self._client_socks) >= self._max_clients:
+                    rejected = True
+                else:
+                    self._client_socks.add(client_sock)
+                    rejected = False
+            if rejected:
+                try:
+                    send_frame(
+                        client_sock,
+                        {
+                            "id": None,
+                            "ok": False,
+                            "error": {
+                                "code": "ERR_BUSY",
+                                "message": "Too many concurrent TCP clients (max %d)." % self._max_clients,
+                                "details": {"max_clients": self._max_clients},
+                            },
+                        },
+                    )
+                except OSError:
+                    pass
+                try:
+                    client_sock.close()
+                except OSError:
+                    pass
+                continue
             thread = threading.Thread(
                 target=self._handle_client,
                 args=(client_sock, addr),
@@ -129,6 +166,26 @@ class FramedTcpServer:
                     break
                 except OSError:
                     break
+
+                if self._auth_token is not None:
+                    provided = str(request.get("token") or "")
+                    if not hmac.compare_digest(provided, self._auth_token):
+                        try:
+                            send_frame(
+                                client_sock,
+                                {
+                                    "id": request.get("id"),
+                                    "ok": False,
+                                    "error": {
+                                        "code": "ERR_PROTOCOL",
+                                        "message": "Invalid or missing ABLETON_AGENT_TOKEN.",
+                                        "details": {},
+                                    },
+                                },
+                            )
+                        except OSError:
+                            pass
+                        break
 
                 response = self._dispatch_fn(request)
                 try:

@@ -127,6 +127,10 @@ def _quote_fts_term(term: str) -> str:
     return f'"{escaped}"*'
 
 
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class BrowserIndexStore:
     """Fast local SQLite FTS5 index of Ableton Live 12 browser items."""
 
@@ -195,6 +199,50 @@ class BrowserIndexStore:
         with self._connect() as conn:
             self._rebuild_fts_locked(conn)
 
+    def replace_categories(
+        self,
+        categories: list[str] | None,
+        items: list[dict[str, Any]],
+    ) -> int:
+        """Atomically clear `categories`, upsert `items`, and rebuild FTS5 in one SQLite transaction."""
+        now = time.time()
+        rows = []
+        for item in items:
+            uri = str(item["uri"])
+            name = str(item["name"])
+            category = str(item.get("category", "unknown"))
+            path = str(item.get("path", name))
+            depth = path.count("/") + 1
+            rows.append((uri, name, name.lower(), category, path, depth, now))
+
+        with self._connect() as conn:
+            if categories:
+                placeholders = ",".join("?" for _ in categories)
+                conn.execute(f"DELETE FROM items WHERE category IN ({placeholders})", categories)
+            else:
+                conn.execute("DELETE FROM items")
+            if rows:
+                conn.executemany(
+                    """
+                    INSERT INTO items (uri, name, name_lower, category, path, depth, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(uri) DO UPDATE SET
+                        name=excluded.name,
+                        name_lower=excluded.name_lower,
+                        category=excluded.category,
+                        path=excluded.path,
+                        depth=excluded.depth,
+                        updated_at=excluded.updated_at
+                    """,
+                    rows,
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync_ts', ?)",
+                (str(now),),
+            )
+            self._rebuild_fts_locked(conn)
+        return len(rows)
+
     def upsert_items(self, items: list[dict[str, Any]], *, rebuild_fts: bool = True) -> int:
         if not items:
             return 0
@@ -259,6 +307,8 @@ class BrowserIndexStore:
     def find_exact_device_uri(self, name: str, category: str | None = None) -> str | None:
         """Find best exact match (preferring shallow native devices and .adg/.adv presets)."""
         target = name.strip().lower()
+        if not target:
+            return None
         target_adg = f"{target}.adg"
         target_adv = f"{target}.adv"
         with self._connect() as conn:
@@ -279,8 +329,9 @@ class BrowserIndexStore:
             if row:
                 return str(row["uri"])
 
-            # Fallback prefix/contains match ordered by shallowest path
-            params2: list[Any] = [f"%{target}%"]
+            # Fallback prefix/contains match ordered by shallowest path (wildcards escaped)
+            escaped_target = _escape_like(target)
+            params2: list[Any] = [f"%{escaped_target}%"]
             cat_clause2 = ""
             if category:
                 cat_clause2 = " AND category = ?"
@@ -288,7 +339,7 @@ class BrowserIndexStore:
             row2 = conn.execute(
                 f"""
                 SELECT uri FROM items
-                WHERE name_lower LIKE ?{cat_clause2}
+                WHERE name_lower LIKE ? ESCAPE '\\'{cat_clause2}
                 ORDER BY depth ASC, LENGTH(name) ASC
                 LIMIT 1
                 """,
@@ -318,12 +369,13 @@ class BrowserIndexStore:
         lower_q = cleaned.lower()
 
         with self._connect() as conn:
+            escaped_q = _escape_like(lower_q)
             params: list[Any] = [fts_expr]
             cat_clause = ""
             if category:
                 cat_clause = " AND i.category = ?"
                 params.append(category)
-            params.extend([lower_q, f"{lower_q}%", limit])
+            params.extend([lower_q, f"{escaped_q}%", limit])
 
             try:
                 rows = conn.execute(
@@ -334,7 +386,7 @@ class BrowserIndexStore:
                     WHERE items_fts MATCH ?{cat_clause}
                     ORDER BY
                         CASE WHEN i.name_lower = ? THEN 0
-                             WHEN i.name_lower LIKE ? THEN 1
+                             WHEN i.name_lower LIKE ? ESCAPE '\\' THEN 1
                              ELSE 2 END ASC,
                         i.depth ASC,
                         rank ASC
@@ -364,7 +416,7 @@ class BrowserIndexStore:
                         params_or,
                     ).fetchall()
             except sqlite3.OperationalError:
-                like_params: list[Any] = [f"%{lower_q}%", f"%{lower_q}%"]
+                like_params: list[Any] = [f"%{escaped_q}%", f"%{escaped_q}%"]
                 like_cat = ""
                 if category:
                     like_cat = " AND category = ?"
@@ -374,7 +426,7 @@ class BrowserIndexStore:
                     f"""
                     SELECT uri, name, category, path, depth
                     FROM items
-                    WHERE (name_lower LIKE ? OR LOWER(path) LIKE ?){like_cat}
+                    WHERE (name_lower LIKE ? ESCAPE '\\' OR LOWER(path) LIKE ? ESCAPE '\\'){like_cat}
                     ORDER BY depth ASC, LENGTH(name) ASC
                     LIMIT ?
                     """,

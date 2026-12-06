@@ -43,10 +43,37 @@ _SCALE_ALIASES: dict[str, str] = {
     "major pentatonic": "Major Pentatonic",
     "pentatonic major": "Major Pentatonic",
     "blues": "Blues",
+    "minor blues": "Blues",
     "whole tone": "Whole Tone",
     "diminished": "Half-Whole Diminished",
+    "half-whole dim.": "Half-Whole Diminished",
+    "half-whole dim": "Half-Whole Diminished",
     "chromatic": "Chromatic",
 }
+
+# Ableton Live 12.4 LOM Song.scale_name exact display strings when different from canonical key
+_LIVE12_SCALE_NAME_MAP: dict[str, str] = {
+    "Blues": "Minor Blues",
+    "Half-Whole Diminished": "Half-whole Dim.",
+}
+
+
+def to_live12_scale_settings(scale_name: str) -> tuple[str | None, bool | None, str | None]:
+    """Translate canonical scale_name into Live 12 LOM (scale_name, forced_scale_mode, note).
+
+    Live 12 silently reverts unrecognized scale names to 'Major'; this helper maps
+    'Blues' -> 'Minor Blues', 'Half-Whole Diminished' -> 'Half-whole Dim.', and
+    'Chromatic' -> scale_mode=False so Live never silently resets the user's key.
+    """
+    canon = canonical_scale_name(scale_name)
+    if canon == "Chromatic":
+        return (
+            None,
+            False,
+            "Ableton Live 12 represents Chromatic via scale_mode=False; disabled scale_mode instead of setting scale_name.",
+        )
+    live_name = _LIVE12_SCALE_NAME_MAP.get(canon, canon)
+    return live_name, None, None
 
 
 def canonical_scale_name(scale_name: str) -> str:

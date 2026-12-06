@@ -44,6 +44,29 @@ def _iter_root_items(browser, categories):
 
 MAX_SCAN_SESSIONS = 8
 SCAN_SESSION_TTL_SEC = 120.0
+MAX_URI_CACHE_SIZE = 10000
+FALLBACK_DFS_MAX_NODES = 3000
+FALLBACK_DFS_MAX_SEC = 0.05
+
+
+def _cache_put(ctx, uri, node):
+    """Store URI -> BrowserItem with bounded FIFO/LRU eviction so Live RAM stays capped."""
+    cache = ctx.browser_uri_cache
+    if uri in cache:
+        if hasattr(cache, "move_to_end"):
+            cache.move_to_end(uri)
+        cache[uri] = node
+        return
+    cache[uri] = node
+    while len(cache) > MAX_URI_CACHE_SIZE:
+        if hasattr(cache, "popitem"):
+            try:
+                cache.popitem(last=False)
+                continue
+            except TypeError:
+                pass
+        oldest = next(iter(cache))
+        cache.pop(oldest, None)
 
 
 def _prune_scan_sessions(ctx):
@@ -132,7 +155,7 @@ def handle_scan_browser_chunk(ctx, params):
 
         if is_loadable and uri and uri not in seen_uris:
             seen_uris.add(uri)
-            ctx.browser_uri_cache[uri] = node
+            _cache_put(ctx, uri, node)
             items.append(
                 {
                     "uri": uri,
@@ -169,9 +192,11 @@ def handle_scan_browser_chunk(ctx, params):
 
 
 def find_browser_item_by_uri(ctx, target_uri, category_hint=None):
-    """O(1) lookup from URI cache, with guided fallback search if Live restarted."""
+    """O(1) lookup from URI cache, with strictly time-bounded fallback search so Live never freezes."""
     cached = ctx.browser_uri_cache.get(target_uri)
     if cached is not None:
+        if hasattr(ctx.browser_uri_cache, "move_to_end"):
+            ctx.browser_uri_cache.move_to_end(target_uri)
         return cached
 
     browser = ctx.get_application().browser
@@ -182,17 +207,20 @@ def find_browser_item_by_uri(ctx, target_uri, category_hint=None):
         if cat not in ordered_cats:
             ordered_cats.append(cat)
 
-    # Bounded DFS fallback pushing root children directly (Live 12 category roots have is_folder=False)
+    # Strictly bounded DFS fallback (<= 50ms / 3000 nodes) so cache misses defer to time-sliced MCP warmup
     visited = 0
+    t0 = time.monotonic()
     for _cat, root in _iter_root_items(browser, ordered_cats):
         stack = [(child, 1) for child in reversed(_safe_children(root))]
-        while stack and visited < 40000:
+        while stack and visited < FALLBACK_DFS_MAX_NODES:
+            if (visited & 63) == 63 and (time.monotonic() - t0) >= FALLBACK_DFS_MAX_SEC:
+                break
             node, depth = stack.pop()
             visited += 1
             try:
                 uri = getattr(node, "uri", None)
                 if uri:
-                    ctx.browser_uri_cache[str(uri)] = node
+                    _cache_put(ctx, str(uri), node)
                     if str(uri) == target_uri:
                         return node
                 if (
@@ -202,9 +230,12 @@ def find_browser_item_by_uri(ctx, target_uri, category_hint=None):
                         stack.append((child, depth + 1))
             except Exception:
                 continue
+        if visited >= FALLBACK_DFS_MAX_NODES or (time.monotonic() - t0) >= FALLBACK_DFS_MAX_SEC:
+            break
 
     raise CommandError(
         "ERR_DEVICE_NOT_FOUND",
-        "Browser item URI not found in Ableton Live: %s. Run sync_browser_index first." % target_uri,
+        "Browser item URI not found in Ableton Live cache: %s. Run sync_browser_index or warm up the category."
+        % target_uri,
         {"uri": target_uri},
     )

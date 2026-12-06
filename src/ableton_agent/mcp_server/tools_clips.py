@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
+from ableton_agent.config import validate_local_audio_path
 from ableton_agent.mcp_server.context import MCPServer, ServiceContext, run_tool
 from ableton_agent.music.automation import generate_automation_template
 from ableton_agent.music.harmony import detect_chords_from_notes
@@ -161,9 +161,11 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         """Import a local WAV/AIFF/MP3/FLAC audio file onto an audio track (Live 12.1+, 65s timeout)."""
 
         def _op():
-            resolved_path = Path(file_path).expanduser().resolve()
-            if not resolved_path.is_file():
-                raise ValueError(f"Audio file not found: {resolved_path}")
+            resolved_path = validate_local_audio_path(
+                file_path,
+                allowed_extensions=frozenset({".wav", ".aif", ".aiff", ".mp3", ".flac", ".ogg", ".m4a"}),
+                label="Audio file",
+            )
             song_info = ctx.ensure_song_cache()
             target_norm = _normalize_clip_target(
                 clip_target, sig_num=song_info.sig_num, sig_den=song_info.sig_den
@@ -469,6 +471,8 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                             {
                                 "name": seg["chord"]["symbol"],
                                 "pitches": seg["chord"]["pitches"],
+                                "root_pc": int(seg["chord"]["root_pc"]),
+                                "bass_pitch": 36 + int(seg["chord"]["root_pc"]),
                                 "bars": max(0.25, (seg["end_beat"] - seg["start_beat"]) / bpb),
                             }
                             for seg in detected
@@ -570,6 +574,7 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 bpm=song_info.tempo,
                 clip_length_beats=length_beats,
                 spec=eff_humanize,
+                is_drum=bool(generated["is_drum"]),
             )
 
             eff_mode = "append" if mode.strip().lower() == "add" else mode.strip().lower()
@@ -582,7 +587,7 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             }
             if name is not None:
                 payload["name"] = name
-            elif mode.lower() == "replace":
+            elif eff_mode == "replace":
                 payload["name"] = ptype
             if color_index is not None:
                 payload["color_index"] = color_index
@@ -626,12 +631,26 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                         d_cls = str(dev.get("class_name", "")).lower()
 
                         try:
-                            p_res = ctx.client.send_command(
-                                "get_device_params",
-                                {"track_ref": track_ref, "device_ref": d_idx, "limit": 128, "only_enabled": True},
-                                timeout_sec=10.0,
-                            )
-                            dev_params = list(p_res.get("parameters") or [])
+                            dev_params = []
+                            offset = 0
+                            page_limit = 256
+                            for _ in range(4):
+                                p_res = ctx.client.send_command(
+                                    "get_device_params",
+                                    {
+                                        "track_ref": track_ref,
+                                        "device_ref": d_idx,
+                                        "offset": offset,
+                                        "limit": page_limit,
+                                        "only_enabled": True,
+                                    },
+                                    timeout_sec=10.0,
+                                )
+                                page = list(p_res.get("parameters") or [])
+                                dev_params.extend(page)
+                                if not p_res.get("has_more", False) or not page:
+                                    break
+                                offset += len(page)
                         except Exception:
                             dev_params = list(dev.get("parameters_preview") or [])
 
@@ -710,7 +729,7 @@ def register_clip_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                                         p
                                         for p in dev_params
                                         if str(p.get("name", "")).lower()
-                                        in ("flt 1 freq", "filter freq", "lp freq", "f1 freq", "cutoff")
+                                        in ("flt 1 freq", "filter freq", "lp freq", "f1 freq", "a filter freq", "cutoff")
                                     ),
                                     None,
                                 )

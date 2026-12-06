@@ -88,10 +88,10 @@ def resolve_capture_device(p: Any, device_query: str | None = None) -> dict[str,
     )
 
 
-def rotate_captures(captures_dir: Path, max_files: int = 20) -> None:
+def rotate_captures(captures_dir: Path, max_files: int = 30) -> None:
     if not captures_dir.is_dir():
         return
-    wavs = sorted(captures_dir.glob("capture_*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+    wavs = sorted(captures_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in wavs[max_files:]:
         try:
             stale.unlink()

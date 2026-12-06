@@ -20,6 +20,7 @@ RATE_TO_BEATS: dict[str, float] = {
     "1/8T": 1.0 / 3.0,
     "1/16": 0.25,
     "1/16T": 1.0 / 6.0,
+    "1/32": 0.125,
 }
 
 AUTOMATION_TEMPLATES: tuple[str, ...] = (

@@ -1,5 +1,7 @@
 """Song-level overview, global settings, locators, and transport playback handlers."""
 
+import math
+
 from .common import CommandError, DeferredResponse, check_revision, resolve_track, track_kind_str
 
 
@@ -220,8 +222,8 @@ def handle_set_song_settings(ctx, params):
     bpm = None
     if "bpm" in params and params["bpm"] is not None:
         bpm = float(params["bpm"])
-        if bpm < 20.0 or bpm > 999.0:
-            raise CommandError("ERR_INVALID_PARAM", "bpm must be between 20 and 999.")
+        if not math.isfinite(bpm) or bpm < 20.0 or bpm > 999.0:
+            raise CommandError("ERR_INVALID_PARAM", "bpm must be a finite number between 20 and 999.")
 
     sig_num = None
     if "signature_numerator" in params and params["signature_numerator"] is not None:
@@ -244,6 +246,43 @@ def handle_set_song_settings(ctx, params):
         if rn < 0 or rn > 11:
             raise CommandError("ERR_INVALID_PARAM", "root_note must be 0..11.")
 
+    ga = None
+    if "groove_amount" in params and params["groove_amount"] is not None:
+        raw_ga = float(params["groove_amount"])
+        if not math.isfinite(raw_ga):
+            raise CommandError("ERR_INVALID_PARAM", "groove_amount must be finite.")
+        ga = max(0.0, min(1.3125, raw_ga))
+
+    req_scale = None
+    if "scale_name" in params and params["scale_name"] is not None:
+        req_scale = str(params["scale_name"]).strip()
+        if not req_scale:
+            raise CommandError("ERR_INVALID_PARAM", "scale_name must be non-empty.")
+
+    # Validate scale_name acceptance with Live BEFORE mutating tempo/signature/root_note
+    if req_scale is not None and hasattr(live_song, "scale_name"):
+        prev_scale = str(getattr(live_song, "scale_name", ""))
+        try:
+            live_song.scale_name = req_scale
+        except Exception as exc:
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "Ableton Live rejected scale_name '%s': %s" % (req_scale, exc),
+            ) from None
+        actual_scale = str(live_song.scale_name)
+        if actual_scale.strip().lower() != req_scale.lower():
+            try:
+                live_song.scale_name = prev_scale
+            except Exception:
+                pass
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "Ableton Live does not recognize scale_name '%s' (reverted from '%s' to '%s')."
+                % (req_scale, actual_scale, prev_scale),
+                {"requested_scale": req_scale, "live_fallback_scale": actual_scale},
+            )
+        updated["scale_name"] = actual_scale
+
     if bpm is not None:
         live_song.tempo = bpm
         updated["bpm"] = round(float(live_song.tempo), 3)
@@ -260,21 +299,14 @@ def handle_set_song_settings(ctx, params):
         live_song.root_note = rn
         updated["root_note"] = int(live_song.root_note)
 
-    if "scale_name" in params and params["scale_name"] is not None:
-        if hasattr(live_song, "scale_name"):
-            live_song.scale_name = str(params["scale_name"])
-            updated["scale_name"] = str(live_song.scale_name)
-
     if "scale_mode" in params and params["scale_mode"] is not None:
         if hasattr(live_song, "scale_mode"):
             live_song.scale_mode = bool(params["scale_mode"])
             updated["scale_mode"] = bool(live_song.scale_mode)
 
-    if "groove_amount" in params and params["groove_amount"] is not None:
-        if hasattr(live_song, "groove_amount"):
-            ga = max(0.0, min(1.3125, float(params["groove_amount"])))
-            live_song.groove_amount = ga
-            updated["groove_amount"] = round(float(live_song.groove_amount), 4)
+    if ga is not None and hasattr(live_song, "groove_amount"):
+        live_song.groove_amount = ga
+        updated["groove_amount"] = round(float(live_song.groove_amount), 4)
 
     return {"updated": updated}
 
@@ -286,21 +318,22 @@ def _find_cue_at(live_song, time_beats, tolerance=0.01):
     return None
 
 
-def _normalize_locators_input(raw_locators):
+def _normalize_locators_input(raw_locators, tolerance=0.01):
     ordered = []
-    seen = {}
     for item in raw_locators:
         if not isinstance(item, dict) or "name" not in item or "time_beats" not in item:
             raise CommandError("ERR_INVALID_PARAM", "Each locator requires 'name' and 'time_beats'.")
         name = str(item["name"])
         time_beats = float(item["time_beats"])
-        if time_beats < 0.0:
-            raise CommandError("ERR_INVALID_PARAM", "Locator time_beats must be >= 0.")
-        key = round(time_beats, 3)
-        if key in seen:
-            ordered[seen[key]] = (time_beats, name)
-        else:
-            seen[key] = len(ordered)
+        if not math.isfinite(time_beats) or time_beats < 0.0:
+            raise CommandError("ERR_INVALID_PARAM", "Locator time_beats must be a finite number >= 0.")
+        replaced = False
+        for idx, (existing_t, _existing_name) in enumerate(ordered):
+            if abs(existing_t - time_beats) <= tolerance:
+                ordered[idx] = (time_beats, name)
+                replaced = True
+                break
+        if not replaced:
             ordered.append((time_beats, name))
     return ordered
 
@@ -365,18 +398,27 @@ def handle_set_locators(ctx, params):
         )
         create_queue = list(normalized_locators)
 
-        def _finish():
+        def _restore_cursor():
             try:
                 live_song.current_song_time = orig_time
             except Exception:
                 pass
+
+        def _reject_clean(exc):
+            _restore_cursor()
+            if hasattr(ctx, "bump_revision"):
+                ctx.bump_revision()
+            reject(exc)
+
+        def _finish():
+            _restore_cursor()
             if hasattr(ctx, "bump_revision"):
                 ctx.bump_revision()
             resolve({"locators": applied, "cleared_count": state["cleared"]})
 
         def _process_creates():
             if getattr(ctx, "_disconnected", False):
-                reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                _reject_clean(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
                 return
             try:
                 while create_queue:
@@ -398,7 +440,7 @@ def handle_set_locators(ctx, params):
 
                     def _toggle_create(tb=t_beats, nm=cue_name, seek_attempt=0):
                         if getattr(ctx, "_disconnected", False):
-                            reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                            _reject_clean(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
                             return
                         try:
                             if abs(float(live_song.current_song_time) - tb) > 0.02 and seek_attempt < 2:
@@ -419,7 +461,7 @@ def handle_set_locators(ctx, params):
 
                             def _name_created(tb2=tb, nm2=nm, name_attempt=0):
                                 if getattr(ctx, "_disconnected", False):
-                                    reject(
+                                    _reject_clean(
                                         CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down.")
                                     )
                                     return
@@ -445,22 +487,22 @@ def handle_set_locators(ctx, params):
                                         )
                                     _process_creates()
                                 except Exception as exc:
-                                    reject(exc)
+                                    _reject_clean(exc)
 
                             ctx.schedule_message(1, _name_created)
                         except Exception as exc:
-                            reject(exc)
+                            _reject_clean(exc)
 
                     ctx.schedule_message(1, _toggle_create)
                     return
 
                 _finish()
             except Exception as exc:
-                reject(exc)
+                _reject_clean(exc)
 
         def _process_deletes():
             if getattr(ctx, "_disconnected", False):
-                reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                _reject_clean(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
                 return
             try:
                 while delete_queue:
@@ -472,7 +514,7 @@ def handle_set_locators(ctx, params):
 
                     def _toggle_delete(tb=float(cp.time), seek_attempt=0):
                         if getattr(ctx, "_disconnected", False):
-                            reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                            _reject_clean(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
                             return
                         try:
                             if abs(float(live_song.current_song_time) - tb) > 0.02 and seek_attempt < 2:
@@ -486,14 +528,14 @@ def handle_set_locators(ctx, params):
                                 state["cleared"] += 1
                             ctx.schedule_message(1, _process_deletes)
                         except Exception as exc:
-                            reject(exc)
+                            _reject_clean(exc)
 
                     ctx.schedule_message(1, _toggle_delete)
                     return
 
                 _process_creates()
             except Exception as exc:
-                reject(exc)
+                _reject_clean(exc)
 
         _process_deletes()
 
@@ -560,14 +602,36 @@ def handle_play_section(ctx, params):
         live_song.stop_playing()
         if params.get("stop_clips", False):
             _stop_all_clips_immediate(live_song)
-        cur_beat = float(live_song.current_song_time)
-        return {
-            "is_playing": bool(live_song.is_playing),
-            "action": "stop",
-            "current_beat": round(cur_beat, 4),
-            "current_bar": round(cur_beat / bpb + 1.0, 3),
-            "back_to_arranger": bool(getattr(live_song, "back_to_arranger", False)),
-        }
+
+        def _stop_result():
+            cur_beat = float(live_song.current_song_time)
+            return {
+                "is_playing": bool(live_song.is_playing),
+                "action": "stop",
+                "current_beat": round(cur_beat, 4),
+                "current_bar": round(cur_beat / bpb + 1.0, 3),
+                "back_to_arranger": bool(getattr(live_song, "back_to_arranger", False)),
+            }
+
+        if bool(live_song.is_playing) and callable(getattr(ctx, "schedule_message", None)):
+            def _wait_stop_settled(resolve, reject):
+                def _check(attempt=0):
+                    if getattr(ctx, "_disconnected", False):
+                        reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                        return
+                    try:
+                        if bool(live_song.is_playing) and attempt < 3:
+                            live_song.stop_playing()
+                            ctx.schedule_message(1, lambda a=attempt + 1: _check(a))
+                            return
+                        resolve(_stop_result())
+                    except Exception as exc:
+                        reject(exc)
+
+                ctx.schedule_message(1, lambda: _check(0))
+
+            return DeferredResponse(_wait_stop_settled)
+        return _stop_result()
 
     mode = str(params.get("mode", "arrangement")).strip().lower()
     if mode not in ("arrangement", "session"):
@@ -578,6 +642,41 @@ def handle_play_section(ctx, params):
     stop_first = bool(params.get("stop_first", True))
 
     if mode == "session":
+        if action == "prepare":
+            if live_song.is_playing:
+                live_song.stop_playing()
+            if params.get("stop_clips", False):
+                _stop_all_clips_immediate(live_song)
+
+            def _prep_session_result():
+                return {
+                    "action": "prepare",
+                    "is_playing": bool(live_song.is_playing),
+                    "mode": "session",
+                    "fired": [],
+                    "current_beat": round(float(live_song.current_song_time), 4),
+                }
+
+            if bool(live_song.is_playing) and callable(getattr(ctx, "schedule_message", None)):
+                def _wait_prep_stop(resolve, reject):
+                    def _check(attempt=0):
+                        if getattr(ctx, "_disconnected", False):
+                            reject(CommandError("ERR_CONNECTION", "AbletonAgent Control Surface is shutting down."))
+                            return
+                        try:
+                            if bool(live_song.is_playing) and attempt < 2:
+                                live_song.stop_playing()
+                                ctx.schedule_message(1, lambda a=attempt + 1: _check(a))
+                                return
+                            resolve(_prep_session_result())
+                        except Exception as exc:
+                            reject(exc)
+
+                    ctx.schedule_message(1, lambda: _check(0))
+
+                return DeferredResponse(_wait_prep_stop)
+            return _prep_session_result()
+
         if stop_first and live_song.is_playing:
             live_song.stop_playing()
         scene_index = params.get("scene_index")
@@ -585,14 +684,20 @@ def handle_play_section(ctx, params):
         fired = []
 
         if clip_slots:
+            if not isinstance(clip_slots, list):
+                raise CommandError("ERR_INVALID_PARAM", "clip_slots must be a list of {track_ref, slot_index} dicts.")
+            resolved_slots = []
             for item in clip_slots:
+                if not isinstance(item, dict) or "track_ref" not in item or "slot_index" not in item:
+                    raise CommandError("ERR_INVALID_PARAM", "Each clip_slots entry requires 'track_ref' and 'slot_index'.")
                 track, kind, idx = resolve_track(live_song, item["track_ref"])
                 if kind != "track":
                     raise CommandError("ERR_INVALID_PARAM", "Session clips only exist on regular tracks.")
                 slot_idx = int(item["slot_index"])
                 if slot_idx < 0 or slot_idx >= len(track.clip_slots):
                     raise CommandError("ERR_CLIP_NOT_FOUND", "Clip slot %d out of range." % slot_idx)
-                slot = track.clip_slots[slot_idx]
+                resolved_slots.append((track.clip_slots[slot_idx], idx, slot_idx))
+            for slot, idx, slot_idx in resolved_slots:
                 if slot.has_clip:
                     slot.fire()
                     fired.append({"track_index": idx, "slot_index": slot_idx})
@@ -637,9 +742,16 @@ def handle_play_section(ctx, params):
     # loop bounds + exact current_song_time across Live main-thread ticks before replying, so
     # returned transport fields reflect settled Live state and playhead never resumes stale position.
     start_beat = float(params.get("start_beat", 0.0))
-    if start_beat < 0.0:
-        raise CommandError("ERR_INVALID_PARAM", "start_beat must be >= 0.")
+    if not math.isfinite(start_beat) or start_beat < 0.0:
+        raise CommandError("ERR_INVALID_PARAM", "start_beat must be a finite number >= 0.")
     end_beat = params.get("end_beat")
+    if end_beat is not None:
+        end_beat = float(end_beat)
+        if not math.isfinite(end_beat) or end_beat <= start_beat:
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "end_beat (%.4f) must be > start_beat (%.4f)." % (end_beat, start_beat),
+            )
     loop = bool(params.get("loop", False))
     prepared = bool(params.get("prepared", False))
     has_scheduler = callable(getattr(ctx, "schedule_message", None))

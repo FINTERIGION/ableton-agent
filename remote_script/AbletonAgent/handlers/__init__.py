@@ -65,8 +65,15 @@ def dispatch_command(ctx, command, params):
             live_song.begin_undo_step()
         try:
             result = handler(ctx, params)
-            ctx.bump_revision()
+            if not isinstance(result, DeferredResponse):
+                ctx.bump_revision()
             return result
+        except CommandError:
+            raise
+        except Exception:
+            # Unexpected error mid-handler may have partially mutated Live state; bump revision defensively
+            ctx.bump_revision()
+            raise
         finally:
             if has_undo_tx:
                 live_song.end_undo_step()

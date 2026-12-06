@@ -1,5 +1,7 @@
 """Batch Arrangement layout and Session Clip automation envelope handlers."""
 
+import math
+
 from . import clips, mixer, song
 from .common import CommandError, DeferredResponse, resolve_device, resolve_parameter, resolve_track
 
@@ -75,6 +77,11 @@ def handle_batch_arrange(ctx, params):
     touched_intervals = {}  # track_index -> list[(start_beat, end_beat)]
 
     for op in placements:
+        if not isinstance(op, dict):
+            raise CommandError("ERR_INVALID_PARAM", "Each placement must be a dict.")
+        for req_k in ("track_ref", "slot_index", "start_beat", "end_beat"):
+            if req_k not in op or op[req_k] is None:
+                raise CommandError("ERR_INVALID_PARAM", "Placement missing required field '%s'." % req_k)
         track, kind, track_idx = resolve_track(live_song, op.get("track_ref"))
         if kind != "track":
             raise CommandError("ERR_INVALID_PARAM", "Only regular tracks can hold arrangement clips.")
@@ -86,7 +93,7 @@ def handle_batch_arrange(ctx, params):
             )
         start_beat = float(op["start_beat"])
         end_beat = float(op["end_beat"])
-        if start_beat < 0.0 or end_beat <= start_beat:
+        if (not math.isfinite(start_beat)) or (not math.isfinite(end_beat)) or start_beat < 0.0 or end_beat <= start_beat:
             raise CommandError(
                 "ERR_INVALID_PARAM",
                 "Invalid beat range [%.2f, %.2f] for track '%s'." % (start_beat, end_beat, track.name),
@@ -134,6 +141,7 @@ def handle_batch_arrange(ctx, params):
         "stamped_clips": stamped_count,
         "removed_clips": removed_count,
         "trimmed_clips": trimmed_count,
+        "undo_steps_created": 1,
     }
     if warnings:
         base_result["warnings"] = warnings
@@ -145,12 +153,28 @@ def handle_batch_arrange(ctx, params):
         )
         if isinstance(locator_res, DeferredResponse):
             def _wrap_deferred(resolve, reject):
-                locator_res.starter_fn(
-                    lambda loc_data: resolve(
-                        {**base_result, "locators": loc_data.get("locators", [])}
-                    ),
-                    reject,
-                )
+                def _on_loc_ok(loc_data):
+                    loc_list = loc_data.get("locators", [])
+                    cleared = int(loc_data.get("cleared_count", 0))
+                    # Arrangement clip stamping is 1 atomic Undo step; Live's deferred set_or_delete_cue
+                    # adds additional cue Undo steps outside that step.
+                    est_steps = 1 + cleared + sum(
+                        1 for loc in loc_list if loc.get("action") in ("created", "renamed")
+                    )
+                    resolve(
+                        {
+                            **base_result,
+                            "locators": loc_list,
+                            "undo_steps_created": est_steps,
+                            "undo_note": (
+                                "Arrangement clips stamped in 1 atomic Undo step; locators were applied "
+                                "across ticks afterward (call undo(steps=%d) to revert both clips and locators)."
+                                % est_steps
+                            ),
+                        }
+                    )
+
+                locator_res.starter_fn(_on_loc_ok, reject)
 
             return DeferredResponse(_wrap_deferred)
         return {**base_result, "locators": locator_res.get("locators", [])}

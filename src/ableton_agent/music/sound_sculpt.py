@@ -18,7 +18,7 @@ CLASS_PARAM_MAPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "drift": {
         "brightness": ("LP Freq", "Filter Freq"),
-        "resonance": ("LP Reso", "Filter Res"),
+        "resonance": ("LP Res", "LP Reso", "Filter Res"),
         "attack": ("Env 1 Attack", "Amp Attack"),
         "release": ("Env 1 Release", "Amp Release"),
         "grit": ("Osc 1 Shape", "Shape Mod", "Drive"),
@@ -27,23 +27,33 @@ CLASS_PARAM_MAPS: dict[str, dict[str, tuple[str, ...]]] = {
         "output_db": ("Volume", "Gain"),
     },
     "operator": {
-        "brightness": ("Filter Freq", "Flt Freq"),
+        "brightness": ("Filter Freq", "Flt Freq", "Tone"),
         "resonance": ("Filter Res", "Flt Res"),
-        "attack": ("A Attack",),
-        "release": ("A Release",),
-        "grit": ("B Level", "Shaper Drive"),
+        "attack": ("Ae Attack", "A Attack"),
+        "release": ("Ae Release", "A Release"),
+        "grit": ("Osc-B Level", "Filter Drive", "Shaper Drive", "B Level"),
         "width": ("Spread",),
         "movement": ("LFO Amt", "LFO Amount"),
         "output_db": ("Volume",),
     },
-    "meld": {
-        "brightness": ("A Filter Freq", "Filter Freq", "Macro 1"),
-        "resonance": ("A Filter Res", "Filter Res"),
-        "attack": ("Amp Attack", "A Amp Attack"),
-        "release": ("Amp Release", "A Amp Release"),
-        "grit": ("A Macro 1", "Drive", "Tone"),
-        "width": ("Spread", "Unison", "Stereo"),
-        "movement": ("LFO 1 Amount", "A LFO 1 Amt"),
+    "instrumentmeld": {  # Live 12 Meld actual class_name
+        "brightness": ("A Filter Freq", "B Filter Freq", "Filter Freq"),
+        "resonance": ("A Filter Q", "B Filter Q", "A Filter Res"),
+        "attack": ("A Amp Attack", "Amp Attack"),
+        "release": ("A Amp Release", "Amp Release"),
+        "grit": ("Drive", "A Osc Tone", "A Macro 1"),
+        "width": ("Voice Spread", "Spread", "Unison", "Stereo"),
+        "movement": ("A LFO 1 FX 1 Scale", "A Osc Shape", "A LFO 1 Freq", "LFO 1 Amount"),
+        "output_db": ("Volume", "Output"),
+    },
+    "meld": {  # Alias for mock/legacy class_name
+        "brightness": ("A Filter Freq", "B Filter Freq", "Filter Freq"),
+        "resonance": ("A Filter Q", "B Filter Q", "A Filter Res"),
+        "attack": ("A Amp Attack", "Amp Attack"),
+        "release": ("A Amp Release", "Amp Release"),
+        "grit": ("Drive", "A Osc Tone", "A Macro 1"),
+        "width": ("Voice Spread", "Spread", "Unison", "Stereo"),
+        "movement": ("A LFO 1 FX 1 Scale", "A Osc Shape", "A LFO 1 Freq", "LFO 1 Amount"),
         "output_db": ("Volume", "Output"),
     },
     "originalsimpler": {
@@ -68,7 +78,7 @@ CLASS_PARAM_MAPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "ultraanalog": {
         "brightness": ("F1 Freq", "Filter Freq"),
-        "resonance": ("F1 Reso", "Filter Res"),
+        "resonance": ("F1 Resonance", "F1 Res", "Filter Res"),
         "attack": ("AEG1 Attack", "Attack"),
         "release": ("AEG1 Rel", "Release"),
         "grit": ("F1 Drive", "Drive"),
@@ -76,22 +86,35 @@ CLASS_PARAM_MAPS: dict[str, dict[str, tuple[str, ...]]] = {
         "movement": ("LFO1 Speed", "LFO1 Amp"),
         "output_db": ("Volume",),
     },
-    "loungelizard": {  # Electric
-        "brightness": ("Tone", "Tine Decay"),
-        "resonance": ("Damper Tone",),
+    "loungelizard": {  # Electric (avoid bare 'Tone' substring which matches 'Semitone'!)
+        "brightness": ("F Tine Color", "M Stiffness", "Tine Decay"),
+        "resonance": ("F Tine Decay", "Damper Tone"),
         "attack": ("M Force", "Mallet Force"),
-        "release": ("Damp Bal", "Release"),
-        "grit": ("P Amp", "Drive"),
-        "width": ("Tine Color",),
+        "release": ("Damp Balance", "Damp Bal", "Release"),
+        "grit": ("P Amp In", "P Amp", "Drive"),
+        "width": ("P Pickup Sym", "F Tone Color"),
         "movement": ("Tremolo", "LFO"),
         "output_db": ("Volume",),
     },
 }
 
+# Parameters that must NEVER be accidentally hit by substring/fuzzy timbre matching (prevents detuning!)
+_FORBIDDEN_FUZZY_SUBSTRINGS: tuple[str, ...] = (
+    "semitone",
+    "transpose",
+    "pb range",
+    "pitch bend",
+    "< key",
+    "< vel",
+    "< env",
+    "< lfo",
+    "< mod",
+)
+
 # Ordered token fallbacks for unknown presets, Racks, or 3rd-party plugins
 _FUZZY_CONTROL_TOKENS: dict[str, tuple[tuple[str, ...], ...]] = {
     "brightness": (("flt", "freq"), ("filter", "freq"), ("lp", "freq"), ("cutoff",), ("bright",), ("tone",)),
-    "resonance": (("flt", "res"), ("filter", "res"), ("reso",), ("resonance",)),
+    "resonance": (("flt", "res"), ("filter", "res"), ("filter", "q"), ("lp", "res"), ("reso",), ("resonance",)),
     "attack": (("amp", "attack"), ("vol", "attack"), ("env", "attack"), ("attack",)),
     "release": (("amp", "release"), ("vol", "release"), ("env", "release"), ("release",)),
     "grit": (("drive",), ("saturat",), ("shaper",), ("distort",), ("grit",)),
@@ -101,6 +124,11 @@ _FUZZY_CONTROL_TOKENS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 SUPPORTED_SCULPT_CONTROLS: tuple[str, ...] = tuple(_FUZZY_CONTROL_TOKENS.keys())
+
+
+def _is_forbidden_fuzzy_param(param_name: str) -> bool:
+    low = param_name.strip().lower()
+    return any(tok in low for tok in _FORBIDDEN_FUZZY_SUBSTRINGS)
 
 
 def _find_matching_param(
@@ -125,17 +153,28 @@ def _find_matching_param(
             if str(p.get("name", "")).strip().lower() == h_low:
                 return p
 
-    # 2. Substring match from curated class map
+    # 2. Substring match from curated class map (skipping pitch/modulation-matrix parameters)
     for hint in class_hints:
         h_low = hint.lower()
         for p in enabled:
-            if h_low in str(p.get("name", "")).strip().lower():
+            pname = str(p.get("name", "")).strip().lower()
+            if _is_forbidden_fuzzy_param(pname):
+                continue
+            if h_low in pname:
                 return p
 
-    # 3. Token-priority fuzzy fallback (works on Instrument Racks & 3rd-party synths)
+    # 3. Token-priority fuzzy fallback (exact token match first, then substring, skipping forbidden params)
     for token_group in _FUZZY_CONTROL_TOKENS.get(control_key, ()):
+        if len(token_group) == 1:
+            tok = token_group[0]
+            for p in enabled:
+                pname = str(p.get("name", "")).strip().lower()
+                if pname == tok:
+                    return p
         for p in enabled:
             pname = str(p.get("name", "")).strip().lower()
+            if _is_forbidden_fuzzy_param(pname):
+                continue
             if all(tok in pname for tok in token_group):
                 return p
     return None
@@ -202,9 +241,13 @@ def build_sound_sculpt_plan(
             # Accept either 0..100 or -1..1? Standardize 0..100 cleanly
             target_norm = max(0.0, min(1.0, val_f / 100.0))
 
-        # Protect resonance from harsh self-oscillation (>0.82) unless explicitly pushed to 100
+        # Protect resonance from harsh self-oscillation (>0.85); only scale 0..100 in absolute mode
+        # so relative mode (+delta) always moves monotonically in the requested direction.
         if key == "resonance":
-            target_norm = min(0.85, target_norm * 0.85)
+            if mode_norm == "absolute":
+                target_norm = min(0.85, target_norm * 0.85)
+            else:
+                target_norm = min(0.85, target_norm)
 
         norm_updates[pname] = round(target_norm, 4)
         matched.append(

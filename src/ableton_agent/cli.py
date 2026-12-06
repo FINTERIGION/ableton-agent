@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -191,7 +193,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_reload_mcp(args: argparse.Namespace) -> int:
-    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "localhost:5387")
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "localhost:5387").strip()
+    parsed = urllib.parse.urlparse(f"http://{addr}")
+    if parsed.hostname not in ("localhost", "127.0.0.1", "::1") or parsed.path not in ("", "/"):
+        print(
+            f"[ERR] Refusing non-loopback ANTIGRAVITY_LS_ADDRESS: {addr!r}",
+            file=sys.stderr,
+        )
+        return 2
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
     server_name = args.server_name
     url = f"http://{addr}/exa.language_server_pb.LanguageServerService/RefreshMcpServers"
@@ -268,9 +277,18 @@ def _cmd_genres(args: argparse.Namespace) -> int:
 
     if sub == "scaffold":
         key = str(args.key).strip().lower().replace("-", "_").replace(" ", "_")
-        target_dir = Path(args.dir).expanduser() if args.dir else user_dir
+        if not re.fullmatch(r"[a-z0-9_]+", key):
+            print(
+                f"[ERR] Invalid genre key {args.key!r}: use only ASCII letters, digits, hyphens, or underscores.",
+                file=sys.stderr,
+            )
+            return 2
+        target_dir = (Path(args.dir).expanduser() if args.dir else user_dir).resolve()
         target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / f"{key}.yaml"
+        dest = (target_dir / f"{key}.yaml").resolve()
+        if dest.parent != target_dir:
+            print(f"[ERR] Refusing path outside target directory: {dest}", file=sys.stderr)
+            return 2
         if dest.exists() and not args.force:
             print(f"[ERR] {dest} already exists (pass --force to overwrite).", file=sys.stderr)
             return 1
@@ -281,13 +299,22 @@ def _cmd_genres(args: argparse.Namespace) -> int:
 
     if sub == "copy":
         key = str(args.key).strip().lower().replace("-", "_").replace(" ", "_")
-        src = BUILTIN_GENRES_DIR / f"{key}.yaml"
-        if not src.is_file():
+        if not re.fullmatch(r"[a-z0-9_]+", key):
+            print(
+                f"[ERR] Invalid genre key {args.key!r}: use only ASCII letters, digits, hyphens, or underscores.",
+                file=sys.stderr,
+            )
+            return 2
+        src = (BUILTIN_GENRES_DIR / f"{key}.yaml").resolve()
+        if src.parent != BUILTIN_GENRES_DIR.resolve() or not src.is_file():
             print(f"[ERR] Built-in genre YAML not found: {key!r}", file=sys.stderr)
             return 1
-        target_dir = Path(args.dir).expanduser() if args.dir else user_dir
+        target_dir = (Path(args.dir).expanduser() if args.dir else user_dir).resolve()
         target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / f"{key}.yaml"
+        dest = (target_dir / f"{key}.yaml").resolve()
+        if dest.parent != target_dir:
+            print(f"[ERR] Refusing path outside target directory: {dest}", file=sys.stderr)
+            return 2
         if dest.exists() and not args.force:
             print(f"[ERR] {dest} already exists (pass --force to overwrite).", file=sys.stderr)
             return 1

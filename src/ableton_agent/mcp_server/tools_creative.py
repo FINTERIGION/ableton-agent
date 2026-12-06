@@ -10,7 +10,12 @@ from ableton_agent.mcp_server.context import MCPServer, ServiceContext, run_tool
 from ableton_agent.music.harmony import _normalize_genre_key, generate_chord_progression
 from ableton_agent.music.humanize import apply_humanize
 from ableton_agent.music.patterns import generate_pattern
-from ableton_agent.music.scales import apply_scale_lock, canonical_scale_name
+from ableton_agent.music.scales import (
+    apply_scale_lock,
+    canonical_scale_name,
+    scale_pitch_classes,
+    to_live12_scale_settings,
+)
 from ableton_agent.music.units import bars_to_beats, beats_per_bar, parse_root_note
 
 # Curated creative constraint cards to prevent formulaic templates (migrated to constraints.yaml in P3)
@@ -200,6 +205,54 @@ _SKETCH_CONTOURS = ("arch", "call_response", "wave", "ascend")
 _SKETCH_FILLS = ("snare_triplet", "hat_choke", "beat4_dropout", "kick_stutter")
 
 
+def _apply_chord_aware_scale_lock(
+    notes: list[dict[str, Any]],
+    *,
+    root_note: int,
+    scale_name: str,
+    chords: list[dict[str, Any]],
+    bpb: float,
+) -> list[dict[str, Any]]:
+    """Snap notes to the key scale while permitting borrowed-chord tones on `is_borrowed` bars."""
+    if not notes:
+        return []
+    if not chords or bpb <= 0.0 or not any(bool(ch.get("is_borrowed")) for ch in chords):
+        locked, _ = apply_scale_lock(notes, root_note=root_note, scale_name=scale_name, mode="snap")
+        return locked
+
+    base_allowed = scale_pitch_classes(root_note, scale_name)
+    out: list[dict[str, Any]] = []
+    for n in notes:
+        t = float(n.get("start_time", 0.0))
+        bar_idx = max(0, int(t // bpb)) % len(chords)
+        ch = chords[bar_idx]
+        if ch.get("is_borrowed"):
+            bar_allowed = set(base_allowed)
+            bar_allowed.add(int(ch["root_pc"]) % 12)
+            for p in ch.get("pitches") or []:
+                bar_allowed.add(int(p) % 12)
+            pitch = int(n["pitch"])
+            if (pitch % 12) in bar_allowed:
+                out.append(dict(n))
+            else:
+                best_p = min(
+                    (
+                        cand
+                        for cand in range(max(0, pitch - 6), min(127, pitch + 6) + 1)
+                        if (cand % 12) in bar_allowed
+                    ),
+                    key=lambda c: (abs(c - pitch), c),
+                    default=pitch,
+                )
+                item = dict(n)
+                item["pitch"] = best_p
+                out.append(item)
+        else:
+            snapped, _ = apply_scale_lock([n], root_note=root_note, scale_name=scale_name, mode="snap")
+            out.extend(snapped)
+    return out
+
+
 def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
     @mcp.tool()
     def create_sketch_variations(
@@ -236,24 +289,36 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             ctx.refresh_song_cache_from_overview(overview)
             song_info = ctx.song_cache
 
-            eff_bpm = float(bpm) if bpm is not None else float(defaults["bpm"])
-            eff_root = parse_root_note(root_note if root_note is not None else defaults["root"])
-            eff_scale = canonical_scale_name(scale_name if scale_name is not None else defaults["scale"])
-
             if apply_song_settings:
+                eff_bpm = float(bpm) if bpm is not None else float(defaults["bpm"])
+                eff_root = parse_root_note(root_note if root_note is not None else defaults["root"])
+                eff_scale = canonical_scale_name(scale_name if scale_name is not None else defaults["scale"])
+                live_scale_name, live_scale_mode, _ = to_live12_scale_settings(eff_scale)
                 ctx.client.send_command(
                     "set_song_settings",
                     {
                         "bpm": eff_bpm,
                         "root_note": eff_root,
-                        "scale_name": eff_scale,
-                        "scale_mode": True,
+                        "scale_name": live_scale_name,
+                        "scale_mode": live_scale_mode,
                     },
                     timeout_sec=10.0,
                 )
                 song_info.tempo = eff_bpm
                 song_info.root_note = eff_root
                 song_info.scale_name = eff_scale
+            else:
+                eff_bpm = float(bpm) if bpm is not None else float(song_info.tempo or defaults["bpm"])
+                eff_root = parse_root_note(
+                    root_note if root_note is not None else song_info.root_note
+                )
+                if scale_name is not None:
+                    eff_scale = canonical_scale_name(scale_name)
+                else:
+                    try:
+                        eff_scale = canonical_scale_name(song_info.scale_name)
+                    except ValueError:
+                        eff_scale = canonical_scale_name(defaults["scale"])
 
             # Resolve or create the 4 foundational tracks
             existing_names = {
@@ -345,9 +410,10 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 }
                 drum_notes = apply_humanize(
                     drum_gen["notes"],
-                    bpm=song_info.tempo,
+                    bpm=eff_bpm,
                     clip_length_beats=length_beats,
                     spec=drum_hum_spec,
+                    is_drum=True,
                 )
                 ctx.client.send_command(
                     "write_midi_clip",
@@ -380,7 +446,14 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     seed=sketch_seed,
                 )
                 chord_entries = [
-                    {"name": ch["symbol"], "pitches": ch["pitches"], "bars": 1.0}
+                    {
+                        "name": ch["symbol"],
+                        "pitches": ch["pitches"],
+                        "root_pc": int(ch["root_pc"]),
+                        "bass_pitch": int(ch["bass_pitch"]),
+                        "is_borrowed": bool(ch.get("is_borrowed", False)),
+                        "bars": 1.0,
+                    }
                     for ch in prog_info["chords"]
                 ]
                 chord_gen = generate_pattern(
@@ -399,9 +472,10 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 )
                 chord_notes = apply_humanize(
                     chord_gen["notes"],
-                    bpm=song_info.tempo,
+                    bpm=eff_bpm,
                     clip_length_beats=length_beats,
                     spec={"preset": defaults["humanize_keys"], "seed": sketch_seed + 1},
+                    is_drum=False,
                 )
                 prog_tag = "-".join(prog_info["chord_symbols"][:4])
                 ctx.client.send_command(
@@ -439,14 +513,19 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                         "seed": sketch_seed + 2,
                     },
                 )
-                bass_locked, _ = apply_scale_lock(
-                    bass_gen["notes"], root_note=eff_root, scale_name=eff_scale, mode="snap"
+                bass_locked = _apply_chord_aware_scale_lock(
+                    bass_gen["notes"],
+                    root_note=eff_root,
+                    scale_name=eff_scale,
+                    chords=prog_info["chords"],
+                    bpb=bpb,
                 )
                 bass_notes = apply_humanize(
                     bass_locked,
-                    bpm=song_info.tempo,
+                    bpm=eff_bpm,
                     clip_length_beats=length_beats,
                     spec={"preset": "tight_electronic", "seed": sketch_seed + 2},
+                    is_drum=False,
                 )
                 ctx.client.send_command(
                     "write_midi_clip",
@@ -482,14 +561,19 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     scale_name=eff_scale,
                     params=motif_params,
                 )
-                motif_locked, _ = apply_scale_lock(
-                    motif_gen["notes"], root_note=eff_root, scale_name=eff_scale, mode="snap"
+                motif_locked = _apply_chord_aware_scale_lock(
+                    motif_gen["notes"],
+                    root_note=eff_root,
+                    scale_name=eff_scale,
+                    chords=prog_info["chords"],
+                    bpb=bpb,
                 )
                 motif_notes = apply_humanize(
                     motif_locked,
-                    bpm=song_info.tempo,
+                    bpm=eff_bpm,
                     clip_length_beats=length_beats,
                     spec={"preset": defaults["humanize_keys"], "seed": sketch_seed + 3},
+                    is_drum=False,
                 )
                 ctx.client.send_command(
                     "write_midi_clip",
@@ -521,9 +605,34 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     }
                 )
 
-            return {
+            existing_by_idx: dict[int, dict[str, Any]] = {}
+            existing_by_name: dict[str, dict[str, Any]] = {}
+            for t in (overview.get("tracks") or []):
+                if "index" in t:
+                    existing_by_idx[int(t["index"])] = t
+                existing_by_name[str(t.get("name", "")).strip().lower()] = t
+
+            empty_tracks: list[str] = []
+            for role, ref in role_tracks.items():
+                if isinstance(ref, str) and ref in created_tracks:
+                    empty_tracks.append(f"{role} ({ref})")
+                    continue
+                t_info = (
+                    existing_by_idx.get(ref)
+                    if isinstance(ref, int)
+                    else existing_by_name.get(str(ref).strip().lower())
+                )
+                if t_info is not None:
+                    if "device_count" in t_info and int(t_info["device_count"]) == 0:
+                        empty_tracks.append(f"{role} ({t_info.get('name', ref)})")
+                    elif "devices" in t_info and len(t_info.get("devices") or []) == 0:
+                        empty_tracks.append(f"{role} ({t_info.get('name', ref)})")
+
+            result: dict[str, Any] = {
                 "genre": genre_key,
-                "bpm": song_info.tempo,
+                "bpm": eff_bpm,
+                "root_note": eff_root,
+                "scale_name": eff_scale,
                 "bars": bars,
                 "beats_per_bar": bpb,
                 "tracks": role_tracks,
@@ -535,5 +644,11 @@ def register_creative_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     "and ask the user which sketch (or hybrid like 'Sketch A drums + Sketch C chords') to keep."
                 ),
             }
+            if empty_tracks:
+                result["empty_tracks_warning"] = (
+                    "The following sketch tracks have no instrument loaded yet and will play silently until you "
+                    f"load instruments via search_browser()/load_device(): {', '.join(empty_tracks)}."
+                )
+            return result
 
         return run_tool(_op)

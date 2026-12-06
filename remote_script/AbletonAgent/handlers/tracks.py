@@ -112,13 +112,34 @@ def handle_get_track_detail(ctx, params):
 def handle_create_track(ctx, params):
     live_song = ctx.get_song()
     track_type = str(params.get("track_type", "midi")).lower()
+    if track_type not in ("midi", "audio", "return"):
+        raise CommandError(
+            "ERR_INVALID_PARAM",
+            "track_type must be 'midi', 'audio', or 'return'; got '%s'." % track_type,
+        )
+
     index = int(params.get("index", -1))
+    if track_type in ("midi", "audio"):
+        cur_count = len(live_song.tracks)
+        if index != -1 and (index < 0 or index > cur_count):
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "Track insert index %d out of range (-1 or 0..%d)." % (index, cur_count),
+            )
+
+    color_index = params.get("color_index")
+    if color_index is not None:
+        color_index = int(color_index)
+        if color_index < 0 or color_index > 69:
+            raise CommandError("ERR_INVALID_PARAM", "color_index must be between 0 and 69.")
 
     device_uri = params.get("device_uri")
     category_hint = params.get("category_hint")
     if device_uri:
-        # Validate URI before mutating Live tracks so unresolved URIs never leave orphan tracks
-        browser.find_browser_item_by_uri(ctx, str(device_uri), category_hint=category_hint)
+        # Validate URI & loadability before mutating Live tracks so invalid URIs never leave orphan tracks
+        item = browser.find_browser_item_by_uri(ctx, str(device_uri), category_hint=category_hint)
+        if not getattr(item, "is_loadable", False):
+            raise CommandError("ERR_INVALID_PARAM", "Browser item '%s' is not loadable." % item.name)
 
     if track_type == "midi":
         new_track = live_song.create_midi_track(index)
@@ -128,20 +149,15 @@ def handle_create_track(ctx, params):
         new_track = live_song.create_audio_track(index)
         kind = "track"
         resolved_index = list(live_song.tracks).index(new_track)
-    elif track_type == "return":
+    else:
         new_track = live_song.create_return_track()
         kind = "return"
         resolved_index = list(live_song.return_tracks).index(new_track)
-    else:
-        raise CommandError(
-            "ERR_INVALID_PARAM",
-            "track_type must be 'midi', 'audio', or 'return'; got '%s'." % track_type,
-        )
 
     if params.get("name"):
         new_track.name = str(params["name"])
-    if params.get("color_index") is not None and hasattr(new_track, "color_index"):
-        new_track.color_index = int(params["color_index"])
+    if color_index is not None and hasattr(new_track, "color_index"):
+        new_track.color_index = color_index
 
     loaded_devices = []
     if device_uri:
@@ -149,7 +165,18 @@ def handle_create_track(ctx, params):
         load_payload = {"track_ref": track_ref, "uri": device_uri}
         if category_hint:
             load_payload["category_hint"] = category_hint
-        load_res = devices.handle_load_device(ctx, load_payload)
+        try:
+            load_res = devices.handle_load_device(ctx, load_payload)
+        except Exception:
+            # Clean up newly created track so failed device loads never leave orphan tracks behind
+            try:
+                if kind == "return":
+                    live_song.delete_return_track(resolved_index)
+                elif len(live_song.tracks) > 1:
+                    live_song.delete_track(resolved_index)
+            except Exception:
+                pass
+            raise
         loaded_devices = load_res.get("added_devices", [])
 
     return {
@@ -172,6 +199,12 @@ def handle_delete_track(ctx, params):
     if kind == "return":
         live_song.delete_return_track(idx)
     else:
+        if len(live_song.tracks) <= 1:
+            raise CommandError(
+                "ERR_LOM_UNSUPPORTED",
+                "Cannot delete the last remaining regular track ('%s'); Ableton Live requires at least one track."
+                % name,
+            )
         live_song.delete_track(idx)
 
     return {"deleted": True, "kind": kind, "index": idx, "name": name}
@@ -201,60 +234,91 @@ def handle_rename_track(ctx, params):
     }
 
 
+def _match_routing_type(options, query):
+    target = str(query).strip().lower()
+    if not target:
+        return None
+    for rt in options:
+        if rt.display_name.strip().lower() == target:
+            return rt
+    for rt in options:
+        if target in rt.display_name.strip().lower():
+            return rt
+    return None
+
+
 def handle_set_track_routing(ctx, params):
     live_song = ctx.get_song()
     track, kind, idx = resolve_track(live_song, params.get("track_ref"))
     if kind != "track":
         raise CommandError("ERR_INVALID_PARAM", "Routing settings only apply to regular tracks.")
 
-    updated = {}
-
+    # Phase 1: Validate all requested routing edits before mutating Live track state
+    arm_val = None
     if "arm" in params and params["arm"] is not None:
         if not getattr(track, "can_be_armed", False):
             raise CommandError(
                 "ERR_LOM_UNSUPPORTED",
                 "Track '%s' cannot be armed (group or non-armable track)." % track.name,
             )
-        track.arm = bool(params["arm"])
-        updated["arm"] = bool(track.arm)
+        arm_val = bool(params["arm"])
 
+    mon_val = None
     if "monitor_state" in params and params["monitor_state"] is not None:
         mon_map = {"in": 0, "auto": 1, "off": 2}
         raw = params["monitor_state"]
-        val = mon_map[str(raw).lower()] if str(raw).lower() in mon_map else int(raw)
-        track.current_monitoring_state = val
-        updated["monitor_state"] = int(track.current_monitoring_state)
+        raw_low = str(raw).strip().lower()
+        if raw_low in mon_map:
+            mon_val = mon_map[raw_low]
+        else:
+            try:
+                mon_val = int(raw)
+            except (TypeError, ValueError):
+                raise CommandError(
+                    "ERR_INVALID_PARAM",
+                    "monitor_state must be 'in', 'auto', 'off', or 0..2; got '%s'." % raw,
+                ) from None
+        if mon_val not in (0, 1, 2):
+            raise CommandError(
+                "ERR_INVALID_PARAM",
+                "monitor_state must be 0 (in), 1 (auto), or 2 (off); got %d." % mon_val,
+            )
 
+    matched_in = None
     if "input_routing" in params and params["input_routing"]:
-        target = str(params["input_routing"]).lower()
-        matched = None
-        for rt in track.available_input_routing_types:
-            if rt.display_name.lower() == target or target in rt.display_name.lower():
-                matched = rt
-                break
-        if matched is None:
+        avail_in = list(track.available_input_routing_types)
+        matched_in = _match_routing_type(avail_in, params["input_routing"])
+        if matched_in is None:
             raise CommandError(
                 "ERR_INVALID_PARAM",
                 "Input routing '%s' not available." % params["input_routing"],
-                {"available": [r.display_name for r in track.available_input_routing_types]},
+                {"available": [r.display_name for r in avail_in]},
             )
-        track.input_routing_type = matched
-        updated["input_routing"] = track.input_routing_type.display_name
 
+    matched_out = None
     if "output_routing" in params and params["output_routing"]:
-        target = str(params["output_routing"]).lower()
-        matched = None
-        for rt in track.available_output_routing_types:
-            if rt.display_name.lower() == target or target in rt.display_name.lower():
-                matched = rt
-                break
-        if matched is None:
+        avail_out = list(track.available_output_routing_types)
+        matched_out = _match_routing_type(avail_out, params["output_routing"])
+        if matched_out is None:
             raise CommandError(
                 "ERR_INVALID_PARAM",
                 "Output routing '%s' not available." % params["output_routing"],
-                {"available": [r.display_name for r in track.available_output_routing_types]},
+                {"available": [r.display_name for r in avail_out]},
             )
-        track.output_routing_type = matched
+
+    # Phase 2: Apply validated mutations
+    updated = {}
+    if arm_val is not None:
+        track.arm = arm_val
+        updated["arm"] = bool(track.arm)
+    if mon_val is not None:
+        track.current_monitoring_state = mon_val
+        updated["monitor_state"] = int(track.current_monitoring_state)
+    if matched_in is not None:
+        track.input_routing_type = matched_in
+        updated["input_routing"] = track.input_routing_type.display_name
+    if matched_out is not None:
+        track.output_routing_type = matched_out
         updated["output_routing"] = track.output_routing_type.display_name
 
     return {"track_index": idx, "track_name": track.name, "updated": updated}

@@ -144,7 +144,11 @@ def generate_motif(
         phrase_pos = bar_idx % 4  # 0: A, 1: A' (or breathing answer), 2: B (sequence/inversion), 3: A'' (cadence)
         chord = _chord_at_beat(timeline, bar_start)
         chord_pcs = {p % 12 for p in chord["pitches"]}
-        chord_tones_in_reg = [p for p in ladder if (p % 12) in chord_pcs]
+        if chord.get("is_borrowed") and max_unique_pcs is None:
+            # Allow borrowed-chord tones in register so strong beats stay consonant over modal interchange chords
+            chord_tones_in_reg = [p for p in range(reg_lo, reg_hi + 1) if (p % 12) in chord_pcs]
+        else:
+            chord_tones_in_reg = [p for p in ladder if (p % 12) in chord_pcs]
         if not chord_tones_in_reg:
             chord_tones_in_reg = ladder
 

@@ -520,7 +520,12 @@ def _parse_physical_display(text):
                 except ValueError:
                     return (None, None)
 
-    if "inf" in lower or "\u221e" in lower or cleaned == "-oo":
+    if (
+        lower.startswith("-inf")
+        or lower.startswith("-\u221e")
+        or cleaned == "-oo"
+        or (("inf" in lower or "\u221e" in lower) and lower.endswith("db"))
+    ):
         return (-120.0, "db")
 
     if lower.endswith("khz"):
@@ -590,7 +595,7 @@ def resolve_value_from_display_string(param, display_target):
     if getattr(param, "is_quantized", False):
         lo_i = int(round(p_min))
         hi_i = int(round(p_max))
-        if hi_i - lo_i <= 64:
+        if hi_i - lo_i <= 256:
             for candidate in range(lo_i, hi_i + 1):
                 disp = safe_str_for_value(param, float(candidate)).lower()
                 if disp == target_lower:
@@ -637,11 +642,15 @@ def resolve_value_from_display_string(param, display_target):
     low = p_min
     high = p_max
     best = 0.5 * (low + high)
+    none_at_high = (min_num is not None) and (max_num is None)
     for _ in range(20):
         mid = 0.5 * (low + high)
         mid_num, _ = _parse_physical_display(safe_str_for_value(param, mid))
         if mid_num is None:
-            low = mid
+            if none_at_high:
+                high = mid
+            else:
+                low = mid
         elif (mid_num < target_num) if ascending else (mid_num > target_num):
             low = mid
         else:
@@ -672,7 +681,8 @@ def handle_set_device_params(ctx, params):
     if not isinstance(param_updates, dict) or not param_updates:
         raise CommandError("ERR_INVALID_PARAM", "params must be a non-empty dict.")
 
-    applied = []
+    # Phase 1: Resolve & validate every parameter and target value before mutating any Live parameter
+    planned = []
     warnings = []
     for key, raw_val in param_updates.items():
         p, p_idx = resolve_parameter(dev, key)
@@ -686,6 +696,8 @@ def handle_set_device_params(ctx, params):
             stripped = raw_val.strip()
             try:
                 fval = float(stripped)
+                if not math.isfinite(fval):
+                    raise ValueError("non-finite")
                 target = (
                     p_min + max(0.0, min(1.0, fval)) * (p_max - p_min)
                     if normalized
@@ -694,7 +706,18 @@ def handle_set_device_params(ctx, params):
             except ValueError:
                 target = resolve_value_from_display_string(p, stripped)
         else:
-            fval = float(raw_val)
+            try:
+                fval = float(raw_val)
+            except (TypeError, ValueError):
+                raise CommandError(
+                    "ERR_INVALID_PARAM",
+                    "Invalid numeric value %r for parameter '%s'." % (raw_val, p.name),
+                ) from None
+            if not math.isfinite(fval):
+                raise CommandError(
+                    "ERR_INVALID_PARAM",
+                    "Value for parameter '%s' must be finite (got %r)." % (p.name, raw_val),
+                )
             if normalized:
                 clamped_norm = max(0.0, min(1.0, fval))
                 target = p_min + clamped_norm * (p_max - p_min)
@@ -704,7 +727,12 @@ def handle_set_device_params(ctx, params):
         if getattr(p, "is_quantized", False):
             target = round(target)
 
-        p.value = max(p_min, min(p_max, target))
+        planned.append((p, p_idx, max(p_min, min(p_max, target))))
+
+    # Phase 2: Commit validated parameter edits
+    applied = []
+    for p, p_idx, clamped_target in planned:
+        p.value = clamped_target
         applied.append(
             {
                 "index": p_idx,
@@ -771,18 +799,7 @@ def handle_set_device_routing(ctx, params):
             % (dev.name, getattr(dev, "class_name", "")),
         )
 
-    warnings = []
-    sidechain_enabled = False
-    enable_sc = bool(params.get("enable_sidechain", True))
-    if enable_sc:
-        for p in getattr(dev, "parameters", []):
-            p_low = str(getattr(p, "name", "")).strip().lower()
-            if p_low in ("s/c on", "sidechain", "sidechain on", "external", "ext"):
-                if getattr(p, "is_enabled", True):
-                    p.value = float(p.max)
-                    sidechain_enabled = True
-                    break
-
+    # Validate source_track & match routing BEFORE mutating S/C On so failed lookups leave device untouched
     source_track = params.get("source_track") or params.get("input_routing_type")
     if not source_track:
         raise CommandError("ERR_INVALID_PARAM", "source_track (or input_routing_type) is required.")
@@ -800,6 +817,18 @@ def handle_set_device_routing(ctx, params):
             "Sidechain input source '%s' not found on device '%s'." % (source_track, dev.name),
             {"available_input_routing_types": [_routing_display_name(t) for t in avail_types]},
         )
+
+    warnings = []
+    sidechain_enabled = False
+    enable_sc = bool(params.get("enable_sidechain", True))
+    if enable_sc:
+        for p in getattr(dev, "parameters", []):
+            p_low = str(getattr(p, "name", "")).strip().lower()
+            if p_low in ("s/c on", "sidechain", "sidechain on", "external", "ext"):
+                if getattr(p, "is_enabled", True):
+                    p.value = float(p.max)
+                    sidechain_enabled = True
+                    break
 
     try:
         dev.input_routing_type = matched_type

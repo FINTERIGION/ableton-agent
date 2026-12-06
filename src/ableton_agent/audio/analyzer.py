@@ -95,7 +95,8 @@ def compute_third_octave_spectrum(
     if len(mono) < 256 or sample_rate <= 0:
         return ({_format_freq_label(fc): -100.0 for fc in ISO_THIRD_OCTAVE_CENTERS}, 0.0)
 
-    nperseg = min(len(mono), 16384 if sample_rate >= 44100 else 8192)
+    target_nperseg = 32768 if sample_rate >= 88200 else (16384 if sample_rate >= 44100 else 8192)
+    nperseg = min(len(mono), target_nperseg)
     freqs, psd = welch(mono, fs=sample_rate, window="hann", nperseg=nperseg, scaling="spectrum")
 
     levels_db: dict[str, float] = {}
@@ -159,7 +160,9 @@ def _to_dbfs(linear: float) -> float:
 
 def _load_wav_float64(wav_path: Path) -> tuple[int, np.ndarray]:
     sr, data = wavfile.read(str(wav_path))
-    if np.issubdtype(data.dtype, np.integer):
+    if data.dtype == np.uint8:
+        audio = (data.astype(np.float64) - 128.0) / 128.0
+    elif np.issubdtype(data.dtype, np.integer):
         info = np.iinfo(data.dtype)
         scale = float(max(abs(info.min), info.max))
         audio = data.astype(np.float64) / scale
@@ -242,6 +245,7 @@ def analyze_audio_array(
     silence_detected = rms_dbfs < -60.0 or sample_peak < 1e-4
 
     # 4x oversampled True Peak estimation (ITU-R BS.1770)
+    upsampled: np.ndarray | None = None
     if n_samples >= 16 and not silence_detected:
         upsampled = resample_poly(stereo, 4, 1, axis=0)
         true_peak_linear = float(np.max(np.abs(upsampled)))
@@ -275,7 +279,15 @@ def analyze_audio_array(
                     v = float(meter.integrated_loudness(seg))
                     if math.isfinite(v):
                         st_vals.append(v)
-                        seg_pk_db = _to_dbfs(float(np.max(np.abs(seg))))
+                        if upsampled is not None:
+                            seg_up = upsampled[start * 4 : (start + win) * 4]
+                            seg_pk_db = (
+                                _to_dbfs(float(np.max(np.abs(seg_up))))
+                                if seg_up.size
+                                else _to_dbfs(float(np.max(np.abs(seg))))
+                            )
+                        else:
+                            seg_pk_db = _to_dbfs(float(np.max(np.abs(seg))))
                         psr_vals.append(seg_pk_db - v)
                 except Exception:
                     continue

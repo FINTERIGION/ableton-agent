@@ -140,6 +140,13 @@ def register_mixer_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     payload["monitor_state"] = monitor_state
                 return ctx.client.send_command("set_track_routing", payload, timeout_sec=10.0)
 
+            def _delete_dev(tref: int | str, dref: int | str) -> dict[str, Any]:
+                return ctx.client.send_command(
+                    "delete_device",
+                    {"track_ref": tref, "device_ref": dref},
+                    timeout_sec=10.0,
+                )
+
             song_info = ctx.ensure_song_cache()
             return run_semantic_chain(
                 track_ref=track_ref,
@@ -153,6 +160,7 @@ def register_mixer_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 set_device_routing_fn=_set_device_routing,
                 set_mixer_fn=_set_mixer,
                 set_track_routing_fn=_set_track_routing,
+                delete_device_fn=_delete_dev,
                 bpm=song_info.tempo,
             )
 

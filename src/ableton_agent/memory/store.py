@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from ableton_agent.config import resolve_shared_data_dir
+from ableton_agent.config import is_unc_path, resolve_shared_data_dir
 
 _VALID_MODES = frozenset({"guided", "fast", "jam"})
 
@@ -20,9 +22,19 @@ def _slugify(name: str) -> str:
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
@@ -75,9 +87,32 @@ class ProjectMemoryStore:
     def taste_path(self) -> Path:
         return self.shared_dir / "taste_profile.json"
 
+    def _validate_workspace_file(self, workspace_file: Path) -> Path:
+        raw_str = str(workspace_file).strip()
+        if not raw_str:
+            raise ValueError("workspace_file must be a non-empty .json file path.")
+        if is_unc_path(raw_str):
+            raise ValueError(f"Network/UNC paths are not allowed for workspace_file: {raw_str!r}")
+        resolved = Path(raw_str).expanduser().resolve()
+        if resolved.suffix.lower() != ".json":
+            raise ValueError(
+                f"workspace_file must have a .json extension, got {resolved.name!r}."
+            )
+        allowed_roots = [
+            Path.cwd().resolve(),
+            self.data_dir.resolve(),
+            self.shared_dir.resolve(),
+        ]
+        if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+            raise ValueError(
+                f"workspace_file {resolved} is outside allowed directories "
+                "(current workspace, data_dir, or shared_dir)."
+            )
+        return resolved
+
     def project_path(self, project_name: str = "default", *, workspace_file: Path | None = None) -> Path:
         if workspace_file is not None:
-            return Path(workspace_file)
+            return self._validate_workspace_file(Path(workspace_file))
         return self.data_dir / "projects" / f"{_slugify(project_name)}.json"
 
     def get_taste(self) -> dict[str, Any]:

@@ -153,7 +153,7 @@ class ServiceContext:
         scan_id: str | None = None
         done = False
         try:
-            for _ in range(40):
+            for _ in range(200):
                 payload: dict[str, Any] = {
                     "categories": [cat],
                     "max_depth": depth,

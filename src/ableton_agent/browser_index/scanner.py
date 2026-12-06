@@ -62,51 +62,61 @@ def sync_browser_index(
 
     t0 = time.monotonic()
 
-    if clear_first:
-        store.clear_categories(clear_cats)
-
     chunks = 0
-    total_written = 0
-    batch_buffer: list[dict[str, Any]] = []
+    collected_items: list[dict[str, Any]] = []
     seen_uris: set[str] = set()
 
     for pass_cats, pass_depth in passes:
         scan_id: str | None = None
-        while True:
-            payload: dict[str, Any] = {
-                "categories": pass_cats,
-                "max_depth": pass_depth,
-                "time_budget_ms": time_budget_ms,
-                "max_items": max_items_per_chunk,
-            }
-            if scan_id is not None:
-                payload["scan_id"] = scan_id
+        done = False
+        try:
+            while True:
+                payload: dict[str, Any] = {
+                    "categories": pass_cats,
+                    "max_depth": pass_depth,
+                    "time_budget_ms": time_budget_ms,
+                    "max_items": max_items_per_chunk,
+                }
+                if scan_id is not None:
+                    payload["scan_id"] = scan_id
 
-            res = client.send_command(
-                "scan_browser_chunk",
-                payload,
-                timeout_sec=15.0,
-                priority="background",
-            )
-            scan_id = res.get("scan_id")
-            items = res.get("items") or []
-            chunks += 1
-            for item in items:
-                uri = str(item.get("uri", ""))
-                if uri and uri not in seen_uris:
-                    seen_uris.add(uri)
-                    batch_buffer.append(item)
-            if len(batch_buffer) >= 1000:
-                total_written += store.upsert_items(batch_buffer, rebuild_fts=False)
-                batch_buffer.clear()
+                res = client.send_command(
+                    "scan_browser_chunk",
+                    payload,
+                    timeout_sec=15.0,
+                    priority="background",
+                )
+                scan_id = res.get("scan_id")
+                items = res.get("items") or []
+                chunks += 1
+                for item in items:
+                    uri = str(item.get("uri", ""))
+                    if uri and uri not in seen_uris:
+                        seen_uris.add(uri)
+                        collected_items.append(item)
 
-            if res.get("done", False):
-                break
+                done = bool(res.get("done", False))
+                if done:
+                    break
+        finally:
+            if scan_id and not done:
+                try:
+                    client.send_command(
+                        "close_browser_scan",
+                        {"scan_id": scan_id},
+                        timeout_sec=3.0,
+                        priority="background",
+                    )
+                except Exception:
+                    pass
 
-    if batch_buffer:
-        total_written += store.upsert_items(batch_buffer, rebuild_fts=True)
+    # Commit atomically ONLY after every scan pass succeeded so mid-scan disconnects never wipe the index
+    if clear_first:
+        total_written = store.replace_categories(clear_cats, collected_items)
+    elif collected_items:
+        total_written = store.upsert_items(collected_items, rebuild_fts=True)
     else:
-        # Ensure FTS5 stays synchronized after batched inserts
+        total_written = 0
         store.rebuild_fts()
 
     elapsed_sec = round(time.monotonic() - t0, 2)

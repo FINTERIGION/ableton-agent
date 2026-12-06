@@ -1,5 +1,7 @@
 """Mixer control and exact Live str_for_value() dB <-> parameter curve mapper."""
 
+import math
+
 from .common import CommandError, resolve_track, safe_str_for_value
 
 
@@ -46,6 +48,8 @@ class VolumeMapper:
 
     def db_to_value(self, volume_param, target_db):
         target = float(target_db)
+        if not math.isfinite(target):
+            raise CommandError("ERR_INVALID_PARAM", "volume_db/send dB must be a finite number.")
         p_min = float(getattr(volume_param, "min", 0.0))
         p_max = float(getattr(volume_param, "max", 1.0))
         sig = self._curve_signature(volume_param)
@@ -56,7 +60,8 @@ class VolumeMapper:
         if target >= max_db:
             return p_max
 
-        cache_key = (sig, round(target, 1))
+        target_q = round(target, 2)
+        cache_key = (sig, target_q)
         if cache_key in self._db_cache:
             return self._db_cache[cache_key]
 
@@ -66,7 +71,7 @@ class VolumeMapper:
         for _ in range(18):
             mid = 0.5 * (low + high)
             mid_db = _parse_db_display(safe_str_for_value(volume_param, mid))
-            if mid_db is None or mid_db < target:
+            if mid_db is None or mid_db < target_q:
                 low = mid
             else:
                 high = mid
@@ -104,34 +109,28 @@ def handle_set_mixer(ctx, params):
     if not isinstance(updates, list) or not updates:
         raise CommandError("ERR_INVALID_PARAM", "updates must be a non-empty list.")
 
-    applied = []
+    # Phase 1: Resolve & validate all track updates before mutating any Live mixer state
+    planned = []
     for item in updates:
+        if not isinstance(item, dict):
+            raise CommandError("ERR_INVALID_PARAM", "Each mixer update item must be a dict.")
         track, kind, idx = resolve_track(live_song, item.get("track_ref"))
         mixer_dev = track.mixer_device
-        result_item = {"track_ref": item.get("track_ref"), "kind": kind, "index": idx, "name": track.name}
 
+        vol_raw = None
         if "volume_db" in item and item["volume_db"] is not None:
-            raw_val = ctx.volume_mapper.db_to_value(mixer_dev.volume, float(item["volume_db"]))
-            mixer_dev.volume.value = raw_val
-            result_item["volume_db"] = ctx.volume_mapper.value_to_db(mixer_dev.volume, mixer_dev.volume.value)
-            result_item["volume_display"] = safe_str_for_value(mixer_dev.volume, mixer_dev.volume.value)
+            vol_raw = ctx.volume_mapper.db_to_value(mixer_dev.volume, float(item["volume_db"]))
 
+        pan_val = None
         if "pan" in item and item["pan"] is not None:
-            pan = max(-1.0, min(1.0, float(item["pan"])))
-            mixer_dev.panning.value = pan
-            result_item["pan"] = round(float(mixer_dev.panning.value), 3)
+            pf = float(item["pan"])
+            if not math.isfinite(pf):
+                raise CommandError("ERR_INVALID_PARAM", "pan must be a finite number in [-1.0, 1.0].")
+            pan_val = max(-1.0, min(1.0, pf))
 
-        if kind != "master":
-            if "mute" in item and item["mute"] is not None:
-                track.mute = bool(item["mute"])
-                result_item["mute"] = bool(track.mute)
-            if "solo" in item and item["solo"] is not None:
-                track.solo = bool(item["solo"])
-                result_item["solo"] = bool(track.solo)
-
+        sends_plan = []
         if "sends" in item and item["sends"] is not None:
             sends_list = list(getattr(mixer_dev, "sends", []))
-            sends_applied = {}
             sends_spec = item["sends"]
             if isinstance(sends_spec, dict):
                 pairs = list(sends_spec.items())
@@ -154,11 +153,42 @@ def handle_set_mixer(ctx, params):
                     )
                 else:
                     val = float(level)
+                    if not math.isfinite(val):
+                        raise CommandError("ERR_INVALID_PARAM", "Send level must be finite.")
                     raw = (
                         ctx.volume_mapper.db_to_value(send_param, val)
                         if val < 0.0
                         else max(0.0, min(1.0, val))
                     )
+                sends_plan.append((s_idx, send_param, raw))
+
+        planned.append((item, track, kind, idx, mixer_dev, vol_raw, pan_val, sends_plan))
+
+    # Phase 2: Commit validated mixer edits
+    applied = []
+    for item, track, kind, idx, mixer_dev, vol_raw, pan_val, sends_plan in planned:
+        result_item = {"track_ref": item.get("track_ref"), "kind": kind, "index": idx, "name": track.name}
+
+        if vol_raw is not None:
+            mixer_dev.volume.value = vol_raw
+            result_item["volume_db"] = ctx.volume_mapper.value_to_db(mixer_dev.volume, mixer_dev.volume.value)
+            result_item["volume_display"] = safe_str_for_value(mixer_dev.volume, mixer_dev.volume.value)
+
+        if pan_val is not None:
+            mixer_dev.panning.value = pan_val
+            result_item["pan"] = round(float(mixer_dev.panning.value), 3)
+
+        if kind != "master":
+            if "mute" in item and item["mute"] is not None:
+                track.mute = bool(item["mute"])
+                result_item["mute"] = bool(track.mute)
+            if "solo" in item and item["solo"] is not None:
+                track.solo = bool(item["solo"])
+                result_item["solo"] = bool(track.solo)
+
+        if sends_plan:
+            sends_applied = {}
+            for s_idx, send_param, raw in sends_plan:
                 send_param.value = raw
                 sends_applied[str(s_idx)] = safe_str_for_value(send_param, send_param.value)
             result_item["sends"] = sends_applied

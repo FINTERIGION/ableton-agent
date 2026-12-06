@@ -28,7 +28,7 @@ def register_memory_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
 
         def _op():
             act = action.strip().lower()
-            ws_path = Path(workspace_file).expanduser() if workspace_file else None
+            ws_path = Path(workspace_file) if workspace_file is not None else None
             payload = dict(data or {})
 
             if act == "get":

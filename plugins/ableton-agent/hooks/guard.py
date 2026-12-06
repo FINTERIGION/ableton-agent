@@ -54,6 +54,20 @@ def _has_existing_arrangement() -> bool:
     return False
 
 
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+    return bool(value)
+
+
 def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
     """Prompt for confirmation before destructive track, arrangement, Master device, or post-arrange tempo edits."""
     tool_call = payload.get("toolCall") or {}
@@ -83,7 +97,7 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
 
     if "delete_device" in effective_name:
         track_ref = str(eff_args.get("track_ref", args.get("track_ref", ""))).strip().lower()
-        if track_ref == "master":
+        if track_ref in ("master", "main", "-1"):
             dev_ref = eff_args.get("device_ref", args.get("device_ref", "unknown"))
             return {
                 "decision": "ask",
@@ -96,7 +110,7 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
     overwrite_flag = eff_args.get("overwrite")
     if overwrite_flag is None:
         overwrite_flag = args.get("overwrite", False)
-    if "batch_arrange" in effective_name and bool(overwrite_flag):
+    if "batch_arrange" in effective_name and _parse_bool(overwrite_flag, False):
         return {
             "decision": "ask",
             "reason": (

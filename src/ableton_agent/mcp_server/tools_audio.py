@@ -18,6 +18,7 @@ from ableton_agent.audio.analyzer import (
 from ableton_agent.audio.capture import record_loopback_wav
 from ableton_agent.audio.masking import analyze_stem_masking
 from ableton_agent.audio.reference import compare_mix_to_reference
+from ableton_agent.config import validate_local_audio_path
 from ableton_agent.mcp_server.context import MCPServer, ServiceContext, run_tool
 from ableton_agent.music.semantic_chains import apply_semantic_chain as run_semantic_chain
 from ableton_agent.music.units import bar_to_beat, bars_to_beats
@@ -307,14 +308,36 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         def _op():
             overview = ctx.client.send_command("get_project_overview", {}, timeout_sec=10.0)
             reg_tracks = list(overview.get("tracks") or [])
+            skipped_bus_tracks: list[str] = []
             if tracks:
                 targets = list(tracks)
             else:
-                targets = [
-                    str(t["name"])
-                    for t in reg_tracks
-                    if not bool(t.get("mute", False))
-                ][:8]
+                active_tracks = [t for t in reg_tracks if not bool(t.get("mute", False))]
+                bus_names: set[str] = set()
+                has_audio_tracks = any(str(t.get("type", "")).lower() == "audio" for t in reg_tracks)
+                if has_audio_tracks and len(active_tracks) > 1:
+                    name_set = {str(t.get("name", "")).strip().lower() for t in reg_tracks}
+                    for tr in active_tracks:
+                        try:
+                            det = ctx.client.send_command(
+                                "get_track_detail", {"track_ref": int(tr["index"])}, timeout_sec=5.0
+                            )
+                            out_type = str((det.get("routing") or {}).get("output_type") or "").strip().lower()
+                            if out_type and out_type in name_set and out_type != str(tr.get("name", "")).strip().lower():
+                                bus_names.add(out_type)
+                        except Exception:
+                            continue
+                filtered: list[str] = []
+                for t in active_tracks:
+                    tname = str(t["name"])
+                    if tname.strip().lower() in bus_names:
+                        skipped_bus_tracks.append(tname)
+                    else:
+                        filtered.append(tname)
+                if not filtered:
+                    filtered = [str(t["name"]) for t in active_tracks]
+                    skipped_bus_tracks.clear()
+                targets = filtered[:8]
             if not targets:
                 raise ValueError("No active tracks found to diagnose.")
 
@@ -339,6 +362,8 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             report = analyze_stem_masking(stem_arrays, genre=genre)
             report["mode"] = mode
             report["bars"] = bars
+            if skipped_bus_tracks:
+                report["skipped_bus_tracks"] = skipped_bus_tracks
             return report
 
         return run_tool(_op)
@@ -358,9 +383,11 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
         """
 
         def _op():
-            ref_path = Path(reference_wav).expanduser().resolve()
-            if not ref_path.is_file():
-                raise ValueError(f"Reference WAV file not found: {ref_path}")
+            ref_path = validate_local_audio_path(
+                reference_wav,
+                allowed_extensions=frozenset({".wav"}),
+                label="Reference WAV file",
+            )
             overview = ctx.client.send_command("get_project_overview", {}, timeout_sec=10.0)
             wav_path, capture_meta, playback_state = _capture_live_wav(
                 ctx,
@@ -465,6 +492,9 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
             history: list[dict[str, Any]] = []
             final_analysis: dict[str, Any] = {}
             converged = False
+            best_safe: dict[str, Any] | None = None
+            last_safe = False
+            rolled_back_to_safe = False
 
             for step in range(1, n_iters + 1):
                 _apply_master(cur_loudness)
@@ -490,22 +520,30 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                 tp = float(analysis["true_peak_dbtp"])
                 crest = float(analysis["crest_factor_db"])
 
-                history.append(
-                    {
-                        "iteration": step,
-                        "loudness_control": round(cur_loudness, 1),
-                        "measured_lufs": measured,
-                        "true_peak_dbtp": tp,
-                        "crest_factor_db": crest,
-                    }
-                )
+                entry = {
+                    "iteration": step,
+                    "loudness_control": round(cur_loudness, 1),
+                    "measured_lufs": measured,
+                    "true_peak_dbtp": tp,
+                    "crest_factor_db": crest,
+                }
+                history.append(entry)
 
                 if analysis["silence_detected"] or measured is None:
+                    last_safe = False
                     break
 
                 tp_ok = tp <= eff_ceiling + 0.05
                 crest_ok = crest >= g_target.crest_min
                 err = measured - eff_target_lufs
+                last_safe = tp_ok and crest_ok
+                if last_safe:
+                    if best_safe is None or abs(err) < float(best_safe["abs_err"]):
+                        best_safe = {
+                            "loudness_control": entry["loudness_control"],
+                            "abs_err": abs(err),
+                            "analysis": analysis,
+                        }
 
                 if tp_ok and crest_ok and abs(err) <= 0.7:
                     converged = True
@@ -518,15 +556,33 @@ def register_audio_tools(mcp: MCPServer, ctx: ServiceContext) -> None:
                     lo = cur_loudness
                     cur_loudness = 0.5 * (lo + hi)
 
-            return {
+            final_loudness = history[-1]["loudness_control"] if history else cur_loudness
+            warning: str | None = None
+            if not converged and not last_safe:
+                if best_safe is not None:
+                    _apply_master(float(best_safe["loudness_control"]))
+                    final_loudness = best_safe["loudness_control"]
+                    final_analysis = best_safe["analysis"]
+                    rolled_back_to_safe = True
+                elif history and not final_analysis.get("silence_detected"):
+                    warning = (
+                        "No calibration iteration satisfied both ceiling and crest-factor constraints; "
+                        "lower hot track faders or reduce bus compression before re-running calibration."
+                    )
+
+            result: dict[str, Any] = {
                 "genre_key": genre_key,
                 "target_lufs": eff_target_lufs,
                 "ceiling_db": eff_ceiling,
                 "converged": converged,
-                "final_loudness_control": history[-1]["loudness_control"] if history else cur_loudness,
+                "final_loudness_control": final_loudness,
+                "rolled_back_to_safe": rolled_back_to_safe,
                 "iterations": history,
                 "final_analysis": final_analysis,
             }
+            if warning:
+                result["warning"] = warning
+            return result
 
         return run_tool(_op)
 

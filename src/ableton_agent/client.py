@@ -25,6 +25,7 @@ READ_ONLY_COMMANDS = frozenset(
         "ping",
         "get_script_info",
         "get_project_overview",
+        "get_musical_context",
         "get_track_detail",
         "get_drum_pads",
         "get_device_params",
@@ -91,8 +92,8 @@ class AbletonClient:
     ) -> dict[str, Any]:
         req_id = f"req_{next(self._id_counter)}"
         # Give Remote Script slightly shorter queue timeout so structured ERR_TIMEOUT returns before socket timeout
-        server_timeout = max(0.05, timeout_sec - min(0.5, timeout_sec * 0.1))
-        request = {
+        server_timeout = max(0.1, timeout_sec - min(0.5, timeout_sec * 0.1))
+        request: dict[str, Any] = {
             "id": req_id,
             "protocol_version": PROTOCOL_VERSION,
             "command": command,
@@ -100,6 +101,8 @@ class AbletonClient:
             "timeout_sec": server_timeout,
             "priority": priority,
         }
+        if self.config.auth_token:
+            request["token"] = self.config.auth_token
         sock = self._connect_locked(timeout_sec)
         sock.settimeout(timeout_sec)
         send_frame(sock, request)

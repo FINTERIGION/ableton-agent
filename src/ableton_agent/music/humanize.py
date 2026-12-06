@@ -170,8 +170,13 @@ def apply_humanize(
     bpm: float,
     clip_length_beats: float,
     spec: str | dict[str, Any] | None,
+    is_drum: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """Apply musical swing, snare layback, chord strum, microtiming, and velocity dynamics."""
+    """Apply musical swing, snare layback, chord strum, microtiming, and velocity dynamics.
+
+    Pass is_drum=False for melodic/bass clips so GM drum pitches (e.g. D2=38, E2=40, F#2=42)
+    never receive snare layback, hat push, or hat groove accents.
+    """
     profile = resolve_humanize_profile(spec)
     if (
         profile.timing_ms == 0.0
@@ -233,21 +238,22 @@ def apply_humanize(
             if abs(grid_pos - nearest_step) < 0.15 and (nearest_step % 2 == 1):
                 t += profile.swing * profile.swing_grid
 
-        # 2. Instrument-role pocket push/pull (snare layback, hat rush, kick anchor, bass lag)
-        if profile.snare_layback_ms != 0.0 and pitch in profile.snare_pitches:
-            t += _ms_to_beats(profile.snare_layback_ms, bpm)
-        if profile.hat_push_ms != 0.0 and pitch in profile.hat_pitches:
-            t += _ms_to_beats(profile.hat_push_ms, bpm)
-        if profile.kick_offset_ms != 0.0 and pitch in profile.kick_pitches:
-            t += _ms_to_beats(profile.kick_offset_ms, bpm)
-        if (
-            profile.bass_lag_ms != 0.0
-            and pitch <= 52
-            and pitch not in profile.kick_pitches
-            and pitch not in profile.snare_pitches
-            and pitch not in profile.hat_pitches
-        ):
-            t += _ms_to_beats(profile.bass_lag_ms, bpm)
+        # 2. Instrument-role pocket push/pull (skip drum-pitch rules on explicitly melodic/bass clips)
+        apply_drum_roles = is_drum is not False
+        if apply_drum_roles:
+            if profile.snare_layback_ms != 0.0 and pitch in profile.snare_pitches:
+                t += _ms_to_beats(profile.snare_layback_ms, bpm)
+            if profile.hat_push_ms != 0.0 and pitch in profile.hat_pitches:
+                t += _ms_to_beats(profile.hat_push_ms, bpm)
+            if profile.kick_offset_ms != 0.0 and pitch in profile.kick_pitches:
+                t += _ms_to_beats(profile.kick_offset_ms, bpm)
+        if profile.bass_lag_ms != 0.0 and pitch <= 52:
+            if (not apply_drum_roles) or (
+                pitch not in profile.kick_pitches
+                and pitch not in profile.snare_pitches
+                and pitch not in profile.hat_pitches
+            ):
+                t += _ms_to_beats(profile.bass_lag_ms, bpm)
 
         # 3. Chord strum
         t += strum_offsets.get(idx, 0.0)
@@ -258,8 +264,8 @@ def apply_humanize(
             micro_var = rng.uniform(-0.2, 0.2) * profile.timing_ms
             t += _ms_to_beats(max(-profile.timing_ms, min(profile.timing_ms, base_drift + micro_var)), bpm)
 
-        # 5. Hi-hat groove accent (downbeats stronger, offbeats softer)
-        if profile.hat_groove_accent > 0.0 and pitch in profile.hat_pitches:
+        # 5. Hi-hat groove accent (downbeats stronger, offbeats softer; drum tracks only)
+        if apply_drum_roles and profile.hat_groove_accent > 0.0 and pitch in profile.hat_pitches:
             beat_frac = t % 1.0
             if beat_frac < 0.12 or beat_frac > 0.88:
                 vel += profile.hat_groove_accent * 0.4

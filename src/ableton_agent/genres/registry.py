@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import copy
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ableton_agent.config import resolve_shared_data_dir
 
+logger = logging.getLogger(__name__)
 BUILTIN_GENRES_DIR = Path(__file__).resolve().parent / "data"
 
 
@@ -156,10 +158,12 @@ class GenreRegistry:
         genres: dict[str, GenreSpec],
         constraints: list[ConstraintCardSpec],
         layer_paths: dict[str, str],
+        load_warnings: list[str] | None = None,
     ) -> None:
         self.genres = genres
         self.constraints = constraints
         self.layer_paths = layer_paths
+        self.load_warnings = list(load_warnings or [])
         self.aliases: dict[str, str] = {}
         for gkey, spec in genres.items():
             self.aliases[_normalize_key(gkey)] = gkey
@@ -194,14 +198,24 @@ def load_genre_registry(
     raw_genres: dict[str, dict[str, Any]] = {}
     raw_constraints: dict[str, dict[str, Any]] = {}
     layer_paths: dict[str, str] = {name: str(path) for name, path in layers}
+    load_warnings: list[str] = []
 
     for layer_name, directory in layers:
         if not directory.is_dir():
             continue
+        is_builtin = layer_name == "builtin"
         for p in sorted(directory.glob("*.y*ml")):
             if p.suffix.lower() not in (".yaml", ".yml"):
                 continue
-            loaded = yaml.safe_load(p.read_text(encoding="utf-8"))
+            try:
+                loaded = yaml.safe_load(p.read_text(encoding="utf-8"))
+            except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+                if is_builtin:
+                    raise
+                msg = f"Skipped malformed YAML in {layer_name} layer ({p}): {exc}"
+                logger.warning(msg)
+                load_warnings.append(msg)
+                continue
             if not isinstance(loaded, dict):
                 continue
 
@@ -209,10 +223,21 @@ def load_genre_registry(
                 for card in loaded.get("cards") or []:
                     if isinstance(card, dict) and card.get("id"):
                         cid = str(card["id"])
-                        if cid in raw_constraints:
-                            raw_constraints[cid] = _deep_merge(raw_constraints[cid], card)
-                        else:
-                            raw_constraints[cid] = dict(card)
+                        candidate_card = (
+                            _deep_merge(raw_constraints[cid], card)
+                            if cid in raw_constraints
+                            else dict(card)
+                        )
+                        try:
+                            ConstraintCardSpec.model_validate(candidate_card)
+                        except ValidationError as exc:
+                            if is_builtin:
+                                raise
+                            msg = f"Skipped invalid constraint card {cid!r} in {p}: {exc}"
+                            logger.warning(msg)
+                            load_warnings.append(msg)
+                            continue
+                        raw_constraints[cid] = candidate_card
                 continue
 
             gkey = _normalize_key(str(loaded.get("key") or p.stem))
@@ -220,14 +245,21 @@ def load_genre_registry(
             payload.setdefault("key", gkey)
             payload.setdefault("name", gkey.replace("_", " ").title())
             if gkey in raw_genres:
-                merged = _deep_merge(raw_genres[gkey], payload)
-                merged["source_layer"] = layer_name
-                merged["source_path"] = str(p)
-                raw_genres[gkey] = merged
+                candidate = _deep_merge(raw_genres[gkey], payload)
             else:
-                payload["source_layer"] = layer_name
-                payload["source_path"] = str(p)
-                raw_genres[gkey] = payload
+                candidate = payload
+            candidate["source_layer"] = layer_name
+            candidate["source_path"] = str(p)
+            try:
+                GenreSpec.model_validate(candidate)
+            except ValidationError as exc:
+                if is_builtin:
+                    raise
+                msg = f"Skipped invalid genre YAML {gkey!r} in {layer_name} layer ({p}): {exc}"
+                logger.warning(msg)
+                load_warnings.append(msg)
+                continue
+            raw_genres[gkey] = candidate
 
     genres: dict[str, GenreSpec] = {
         gkey: GenreSpec.model_validate(data) for gkey, data in raw_genres.items()
@@ -235,7 +267,12 @@ def load_genre_registry(
     constraints: list[ConstraintCardSpec] = [
         ConstraintCardSpec.model_validate(c) for c in raw_constraints.values()
     ]
-    return GenreRegistry(genres=genres, constraints=constraints, layer_paths=layer_paths)
+    return GenreRegistry(
+        genres=genres,
+        constraints=constraints,
+        layer_paths=layer_paths,
+        load_warnings=load_warnings,
+    )
 
 
 _CACHE: dict[str, Any] = {"sig": None, "registry": None}

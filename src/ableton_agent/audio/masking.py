@@ -10,7 +10,6 @@ from ableton_agent.audio.analyzer import (
     ISO_THIRD_OCTAVE_CENTERS,
     _format_freq_label,
     analyze_audio_array,
-    compute_third_octave_spectrum,
 )
 
 
@@ -49,9 +48,9 @@ def analyze_stem_masking(
 
     for name, (sr, audio) in stems.items():
         stereo = np.stack([audio, audio], axis=1).astype(np.float64) if audio.ndim == 1 else audio[:, :2].astype(np.float64)
-        mono = 0.5 * (stereo[:, 0] + stereo[:, 1])
         rep = analyze_audio_array(stereo, sr, genre=genre)
-        spec, tilt = compute_third_octave_spectrum(mono, sr)
+        spec = dict(rep.get("third_octave_db") or {})
+        tilt = float(rep.get("spectral_tilt_db_per_oct", 0.0))
         stem_spectra[name] = spec
         peak_band_db = max(spec.values()) if spec else -100.0
         stem_peaks[name] = peak_band_db
